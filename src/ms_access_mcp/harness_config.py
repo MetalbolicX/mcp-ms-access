@@ -222,32 +222,45 @@ def register_via_cli(
     where: str,
     remove_argv: list[str] | None = None,
     restore_argv: list[str] | None = None,
+    restore_note: str | None = None,
 ) -> Result:
     """Apply the conflict rules to a harness-owned config, then add through its CLI.
 
     ``remove_argv`` is for CLIs that refuse to add over an existing name (Claude
     Code); Codex replaces in place and passes None. When a forced add fails after
-    the remove, ``restore_argv`` re-adds the previous entry so the user is not
-    left without one, and the message says whether that worked.
+    an actual removal, ``restore_argv`` re-adds the previous entry so the user is
+    not left without one; ``restore_note`` explains why no restore is attempted
+    (for example an entry holding environment variables, which must not travel
+    on a command line), and the message keeps the restore attempt's own detail.
     """
     if existing is not None and same_entry(existing, entry):
         return Ok(message="unchanged")
     if existing is not None and not force:
         return _conflict(where)
+    removed = False
     if existing is not None and remove_argv is not None:
         failure = _run_checked(remove_argv)
         if failure is not None:
             return failure
+        removed = True
     failure = _run_checked(add_argv)
     if failure is None:
         return Ok(message="registered")
-    if existing is None or restore_argv is None:
+    if not removed:
         return failure
-    if _run_checked(restore_argv) is None:
+    if restore_argv is None:
+        if restore_note is None:
+            return failure
+        return Err(
+            message=f"{failure.message}; the previous {SERVER_NAME} entry {restore_note} "
+            f"and is now missing from {where}"
+        )
+    restore_failure = _run_checked(restore_argv)
+    if restore_failure is None:
         return Err(message=f"{failure.message}; the previous {SERVER_NAME} entry was restored")
     return Err(
         message=f"{failure.message}; the previous {SERVER_NAME} entry could not be restored "
-        f"and is now missing from {where}"
+        f"and is now missing from {where} (restore attempt: {restore_failure.message})"
     )
 
 

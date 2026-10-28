@@ -1096,8 +1096,13 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
         return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
     add_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(entry)]
     restore_argv = None
+    restore_note = None
     if existing is not None:
-        restore_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(existing)]
+        if isinstance(existing, dict) and "env" in existing:
+            # An entry holding environment variables must never travel on a command line.
+            restore_note = "holds environment variables, so it was not re-added on a command line"
+        else:
+            restore_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(existing)]
     result = harness_config.register_via_cli(
         existing,
         entry,
@@ -1106,6 +1111,7 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
         where=where,
         remove_argv=remove_argv,
         restore_argv=restore_argv,
+        restore_note=restore_note,
     )
     return _report_configure_result(result, where)
 

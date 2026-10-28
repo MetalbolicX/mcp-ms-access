@@ -47,6 +47,11 @@ ours to edit; the harness's own CLI where the harness owns the file.
   exit 1 `conflict` without `--force`; replaced with `--force`. No `TypeError`.
 - S12 On Windows, the Claude local-scope lookup matches the `projects` key
   case-insensitively (`c:/x` and `C:/x` are the same project).
+- S13 A previous Claude entry that holds an `env` object is never re-added through a
+  command line, so no entry data can surface in a process listing; the failure message
+  says the entry holds environment variables, was not re-added, and is now missing.
+  When the restore runs and fails, the message keeps the restore attempt's own exit
+  code and stderr detail.
 
 ## Tasks
 
@@ -57,6 +62,7 @@ ours to edit; the harness's own CLI where the harness owns the file.
 | T3 | S4, S5 | worker (context backstop), test-first | 1e52375 (done) |
 | T4 | S7 | dropped: docs ship with each behavior commit | n/a |
 | T5 | S8-S12 | worker (context backstop), test-first | be13f5f (done) |
+| T6 | S13 | inline, test-first | pending |
 
 ## Follow-ups (native review, informational, not fixed here)
 
@@ -130,3 +136,15 @@ restore where the Claude entry is absent.
   passed, 3 skipped, exit 0. Native review review-c3b560be97d244c1 (resilience,
   reliability; 7 files, 418 lines): approved, acknowledgement burned authority; 4
   suggestions only.
+- L12 (stop hook): RDD stop hook required a review of 0f64805..9cd99f7 (8 files, 468
+  lines). User granted consent. Lineage review-da785839377bc74c (4 lenses) ended
+  `escalated` (terminal) on R2-001, CRITICAL, causality unknown: the CLI failure prefix
+  changed from `mcp add-json -s failed` to `claude mcp add-json failed`. Evidence: the
+  old wording was introduced in f1081d0 on this same branch and replaced in be13f5f;
+  `harness_config.py` does not exist on main; `git grep` finds no reference to the old
+  wording. So no released or consumed contract changed. Other findings are warnings:
+  restore passes the previous entry (possibly with `env` secrets) as an argv element;
+  remove-to-restore window; Codex `--force` relies on in-place replace (unverified live);
+  restore failure detail dropped; duplicated FakeRunner and add-json argv construction.
+- L13 (user, verbatim, choosing the commit I proposed for findings 1 and 4):
+  "Run the commit"

@@ -143,7 +143,10 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
   changes run through `claude mcp add-json` / `claude mcp remove`. Because
   `add-json` refuses an existing name, `--force` removes first and, if the add
   then fails, re-adds the previous entry with its exact JSON; the message says
-  whether the entry was restored or is now missing (exit 1 either way). On
+  whether the entry was restored or is now missing (exit 1 either way) and
+  keeps the restore attempt's own exit code and stderr. A previous entry that
+  holds an `env` object is never re-added on a command line, so its values can
+  never surface in a process listing; the message says it was not re-added. On
   Windows the local-scope `projects` key is matched case-insensitively.
 - Codex client registration: `configure codex` has no scope flags. The user
   config `~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is parsed read-only

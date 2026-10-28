@@ -228,6 +228,41 @@ class TestClaudeForceRestores:
         assert "could not be restored and is now missing from Claude Code user scope" in err
         assert "was restored" not in err
 
+    def test_restore_failure_keeps_the_restore_detail(self, env, capsys):
+        """S13: the restore attempt's own failure detail survives in the message."""
+        self._seed_conflict(env)
+        env["runner"].stderr = "boom from claude"
+        env["runner"].script = [0, 1, 1]
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert (
+            "could not be restored and is now missing from Claude Code user scope "
+            "(restore attempt: claude mcp add-json failed (exit 1): boom from claude)"
+        ) in err
+
+    def test_previous_entry_with_env_is_never_readded(self, env, capsys):
+        """S13: an entry holding env never goes back on a command line."""
+        previous = {
+            "type": "stdio",
+            "command": "old.exe",
+            "args": ["mcp"],
+            "env": {"ACCESS_MCP_TOKEN": "s3cr3t"},
+        }
+        _seed_state(env, {"mcpServers": {"ms-access": previous}})
+        env["runner"].script = [0, 1]
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 1
+        calls = env["runner"].calls
+        assert len(calls) == 2, f"no restore may run, got: {calls}"
+        assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
+        assert json.loads(calls[1][6]) == _entry(env["exe"])
+        assert all("s3cr3t" not in " ".join(call) for call in calls)
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "holds environment variables" in err
+        assert "was not re-added" in err
+        assert "is now missing from Claude Code user scope" in err
+
 
 class TestClaudeUnreadableState:
     """S10: an unreadable ~/.claude.json exits 1 with no write and no CLI call."""

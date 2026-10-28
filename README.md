@@ -37,7 +37,8 @@ exits 3. Pi reads the project file only after you trust the project; run
 `pi mcp list` to check the connection. Claude Code's user and local scopes live
 in `~/.claude.json`, which Claude Code rewrites while it runs, so those scopes
 are changed only through the `claude` CLI (exit 3 if it is not on PATH);
-`--force` removes the old entry before adding and restores it if the add fails.
+`--force` removes the old entry before adding and restores it if the add fails;
+an old entry holding `env` variables is never passed back on a command line.
 Check with `claude mcp list`. Codex is changed only through its own CLI
 (`codex mcp add` / `codex mcp remove`): `~/.codex/config.toml`
 (`$CODEX_HOME/config.toml`) is read only to detect conflicts, and `codex mcp add`
