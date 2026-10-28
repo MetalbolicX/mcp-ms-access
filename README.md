@@ -14,6 +14,37 @@ uv run ms-access-mcp --version
 Fast local gate (mirrors CI): `uv run python scripts/qualify.py`.
 Full 13-gate qualification (requires local MS Access): `uv run python scripts/step5_qualify.py`.
 
+## Register with an agent harness
+
+`ms-access-mcp configure <harness>` adds the stdio server under the name
+`ms-access`, launched as `<absolute ms-access-mcp> mcp --profile core`.
+
+| Harness | Command | Default target | User-level target |
+|---|---|---|---|
+| opencode | `configure opencode` | `./opencode.json` | `--global`: `~/.config/opencode/opencode.json` |
+| Pi | `configure pi` | `./.pi/mcp.json` | `--global`: `~/.pi/agent/mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`) |
+| Claude Code | `configure claude` | `./.mcp.json` (project scope) | `--global`: user scope; `--local`: local scope, both via `claude mcp add-json` |
+| Codex | `configure codex` | user config only: `~/.codex/config.toml` (`$CODEX_HOME`) via `codex mcp add` | n/a |
+
+Every target accepts `--remove`, `--force`, `--profile <name>`, and
+`--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
+nothing; a different existing `ms-access` entry (including one that is not an
+object) is refused (exit 1) unless you pass `--force`. Files are backed up as
+`<file>.bak-<timestamp>` before they are replaced, and an unreadable config file
+or a harness CLI that cannot be launched (or times out) exits 1 with one
+`Error:` line naming the file or command. A missing `ms-access-mcp` executable
+exits 3. Pi reads the project file only after you trust the project; run
+`pi mcp list` to check the connection. Claude Code's user and local scopes live
+in `~/.claude.json`, which Claude Code rewrites while it runs, so those scopes
+are changed only through the `claude` CLI (exit 3 if it is not on PATH);
+`--force` removes the old entry before adding and restores it if the add fails;
+an old entry holding `env` variables is never passed back on a command line.
+Check with `claude mcp list`. Codex is changed only through its own CLI
+(`codex mcp add` / `codex mcp remove`): `~/.codex/config.toml`
+(`$CODEX_HOME/config.toml`) is read only to detect conflicts, and `codex mcp add`
+replaces an existing entry in place, so `--force` never removes first. Check the
+result with `codex mcp list`.
+
 ## Documentation
 
 Engineering reference (as-built) lives under `docs/`:

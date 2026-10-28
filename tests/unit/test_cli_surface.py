@@ -131,7 +131,7 @@ class TestCLISurface:
             a for a in cfg_sub._actions
             if getattr(a, "dest", None) == "configure_action"
         )
-        assert sorted(cfg_actions.choices.keys()) == ["opencode"]
+        assert sorted(cfg_actions.choices.keys()) == ["claude", "codex", "opencode", "pi"]
 
         # Family: props
         assert "props" in choices

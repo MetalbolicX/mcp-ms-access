@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
 import os
 import shutil
@@ -13,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from . import harness_config
 from .application.automation import AutomationUseCases
 from .application.database import DatabaseUseCases, Err
 from .application.documentation import EvidenceDoc
@@ -1002,6 +1004,154 @@ def _cmd_configure_opencode(args: argparse.Namespace) -> int:
 
 
 # =============================================================================
+# Configure Pi / Claude Code / Codex Subcommands
+# =============================================================================
+
+
+def _resolve_server_launch(args: argparse.Namespace) -> tuple[str, list[str]] | None:
+    """Resolve (command, args) for the server from --exe-path/--python-mode/PATH."""
+    if args.python_mode:
+        exe_path: Path | None = Path(sys.executable).resolve()
+    else:
+        exe_path = _resolve_exe_path(args.exe_path)
+    if exe_path is None:
+        return None
+    return harness_config.server_argv(exe_path, args.profile or "core", module_mode=args.python_mode)
+
+
+def _report_configure_result(result: harness_config.Result, where: Path | str) -> int:
+    """Print the outcome of a harness registration and return its exit code."""
+    if not result.ok:
+        print(f"Error: {result.message}", file=sys.stderr)
+        return 1
+    name = harness_config.SERVER_NAME
+    lines = {
+        "registered": f"Registered {name} in {where}",
+        "unchanged": f"{name} already registered in {where}; nothing to do",
+        "removed": f"Removed {name} from {where}",
+        "absent": f"{name} not registered in {where}; nothing to do",
+    }
+    print(lines[result.message], file=sys.stderr)
+    return 0
+
+
+def _cmd_configure_pi(args: argparse.Namespace) -> int:
+    """Handle: configure pi [--global] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, or unreadable mcp.json
+        3: ms-access-mcp executable not found
+    """
+    target = harness_config.pi_target(args.global_scope, Path.cwd())
+    if args.remove:
+        return _report_configure_result(harness_config.remove_json(target), target)
+    launch = _resolve_server_launch(args)
+    if launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    command, command_args = launch
+    entry = {"command": command, "args": command_args}
+    return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
+
+
+def _cmd_configure_claude(args: argparse.Namespace) -> int:
+    """Handle: configure claude [--global|--local] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Project scope (default) edits ./.mcp.json. User (--global) and local (--local)
+    scopes go through `claude mcp add-json/remove`, because Claude Code owns
+    ~/.claude.json and rewrites it while running. With --force the previous entry
+    is removed first (claude refuses to add over a name) and re-added if the add
+    fails, so the message always says whether an entry survives.
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, unreadable config, or claude CLI failure
+        3: ms-access-mcp executable or claude CLI not found
+    """
+    scope = "user" if args.global_scope else "local" if args.local_scope else "project"
+    name = harness_config.SERVER_NAME
+    launch = None if args.remove else _resolve_server_launch(args)
+    if not args.remove and launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    entry = None if launch is None else {"type": "stdio", "command": launch[0], "args": launch[1]}
+
+    if scope == "project":
+        target = Path.cwd() / ".mcp.json"
+        if entry is None:
+            return _report_configure_result(harness_config.remove_json(target), target)
+        return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
+
+    claude = shutil.which("claude")
+    if claude is None:
+        print("Error: claude not found on PATH; install Claude Code or use the project scope", file=sys.stderr)
+        return 3
+    where = f"Claude Code {scope} scope"
+    existing = harness_config.claude_existing(scope, Path.cwd())
+    if isinstance(existing, harness_config.Err):
+        return _report_configure_result(existing, where)
+    remove_argv = [claude, "mcp", "remove", "-s", scope, name]
+    if entry is None:
+        return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
+    add_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(entry)]
+    restore_argv = None
+    restore_note = None
+    if existing is not None:
+        if isinstance(existing, dict) and "env" in existing:
+            # An entry holding environment variables must never travel on a command line.
+            restore_note = "holds environment variables, so it was not re-added on a command line"
+        else:
+            restore_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(existing)]
+    result = harness_config.register_via_cli(
+        existing,
+        entry,
+        force=args.force,
+        add_argv=add_argv,
+        where=where,
+        remove_argv=remove_argv,
+        restore_argv=restore_argv,
+        restore_note=restore_note,
+    )
+    return _report_configure_result(result, where)
+
+
+def _cmd_configure_codex(args: argparse.Namespace) -> int:
+    """Handle: configure codex [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Codex has no scope flags: it keeps MCP servers only in the user config
+    ($CODEX_HOME/config.toml, else ~/.codex/config.toml). That file is read
+    read-only with tomllib; changes run through `codex mcp add|remove`, and
+    `codex mcp add` replaces an existing entry in place, so --force never removes.
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, malformed TOML, or codex CLI failure
+        3: ms-access-mcp executable or codex CLI not found
+    """
+    where = "Codex user config"
+    codex = shutil.which("codex")
+    if codex is None:
+        print("Error: codex not found on PATH; install the Codex CLI", file=sys.stderr)
+        return 3
+    launch = None if args.remove else _resolve_server_launch(args)
+    if not args.remove and launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    existing = harness_config.codex_existing()
+    if isinstance(existing, harness_config.Err):
+        return _report_configure_result(existing, where)
+    remove_argv = [codex, "mcp", "remove", harness_config.SERVER_NAME]
+    if launch is None:
+        return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
+    entry = {"command": launch[0], "args": launch[1]}
+    add_argv = [codex, "mcp", "add", harness_config.SERVER_NAME, "--", launch[0], *launch[1]]
+    # `codex mcp add` replaces an existing name in place, so --force needs no remove step.
+    result = harness_config.register_via_cli(existing, entry, force=args.force, add_argv=add_argv, where=where)
+    return _report_configure_result(result, where)
+
+
+# =============================================================================
 # Credentials Subcommands
 # =============================================================================
 
@@ -1218,7 +1368,7 @@ def _build_doctor_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
-    """Add configure > opencode subcommand family."""
+    """Add configure > opencode/pi/claude/codex subcommand family."""
     configure_parser = sub.add_parser("configure", help="Configure ms-access-mcp integration")
     configure_subparsers = configure_parser.add_subparsers(dest="configure_action")
 
@@ -1231,6 +1381,47 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
     exe_path_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
     exe_path_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")
     opencode_parser.set_defaults(func=_cmd_configure_opencode)
+
+    pi_parser = configure_subparsers.add_parser(
+        "pi",
+        help="Register or remove ms-access-mcp in Pi's mcp.json",
+        description="Write mcpServers.ms-access to .pi/mcp.json in the current directory, "
+        "or to ~/.pi/agent/mcp.json ($PI_CODING_AGENT_DIR/mcp.json) with --global.",
+    )
+    pi_parser.add_argument("--global", action="store_true", dest="global_scope", help="Target the user-level ~/.pi/agent/mcp.json")
+    _add_server_entry_args(pi_parser)
+    pi_parser.set_defaults(func=_cmd_configure_pi)
+
+    claude_parser = configure_subparsers.add_parser(
+        "claude",
+        help="Register or remove ms-access-mcp in Claude Code",
+        description="Write mcpServers.ms-access to .mcp.json in the current directory (project scope), "
+        "or run `claude mcp add-json` for the user (--global) or local (--local) scope.",
+    )
+    claude_scope = claude_parser.add_mutually_exclusive_group()
+    claude_scope.add_argument("--global", action="store_true", dest="global_scope", help="Claude Code user scope (all projects), via the claude CLI")
+    claude_scope.add_argument("--local", action="store_true", dest="local_scope", help="Claude Code local scope (this project, only you), via the claude CLI")
+    _add_server_entry_args(claude_parser)
+    claude_parser.set_defaults(func=_cmd_configure_claude)
+
+    codex_parser = configure_subparsers.add_parser(
+        "codex",
+        help="Register or remove ms-access-mcp in Codex",
+        description="Register ms-access in the Codex user config (~/.codex/config.toml, $CODEX_HOME) "
+        "by running `codex mcp add ms-access -- <exe> mcp --profile core`.",
+    )
+    _add_server_entry_args(codex_parser)
+    codex_parser.set_defaults(func=_cmd_configure_codex)
+
+
+def _add_server_entry_args(parser: argparse.ArgumentParser) -> None:
+    """Arguments shared by the pi/claude/codex configure targets."""
+    parser.add_argument("--remove", action="store_true", help="Remove the ms-access entry instead of registering")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing ms-access entry that differs")
+    parser.add_argument("--profile", type=str, default="core", help="MCP profile (default: core)")
+    exe_group = parser.add_mutually_exclusive_group()
+    exe_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
+    exe_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")
 
 
 def _build_credentials_parser(sub: argparse._SubParsersAction) -> None:
