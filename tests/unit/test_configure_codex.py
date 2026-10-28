@@ -21,14 +21,20 @@ CODEX = "C:/bin/codex.exe"
 
 
 class FakeRunner:
-    def __init__(self, returncode: int = 0, stderr: str = "") -> None:
+    """Record argv, replaying `script` (return codes or exceptions) when it is set."""
+
+    def __init__(self, returncode: int = 0, stderr: str = "", *, script: list = ()) -> None:
         self.calls: list[list[str]] = []
         self.returncode = returncode
         self.stderr = stderr
+        self.script: list = list(script)
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
-        return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
+        step = self.script.pop(0) if self.script else self.returncode
+        if isinstance(step, BaseException):
+            raise step
+        return subprocess.CompletedProcess(argv, step, "", self.stderr)
 
 
 @pytest.fixture
@@ -101,11 +107,14 @@ class TestCodexRegister:
         assert env["runner"].calls == []
         assert "conflict" in capsys.readouterr().err
 
-    def test_force_removes_then_adds(self, env, capsys):
-        _seed_config(env, '[mcp_servers.ms-access]\ncommand = "old"\nargs = []\n')
+    def test_force_replaces_in_place_with_a_single_add(self, env, capsys):
+        """S9: `codex mcp add` replaces an existing name, so --force never removes first."""
+        config = _seed_config(env, '[mcp_servers.ms-access]\ncommand = "old"\nargs = []\n')
+        before = config.read_bytes()
         assert _run("--force", "--exe-path", str(env["exe"])) == 0
-        assert env["runner"].calls == [_remove_argv(), _add_argv(env["exe"])]
+        assert env["runner"].calls == [_add_argv(env["exe"])]
         assert "Registered ms-access in Codex user config" in capsys.readouterr().err
+        assert config.read_bytes() == before
 
     def test_honours_codex_home(self, env, tmp_path, monkeypatch, capsys):
         codex_home = tmp_path / "codex-home"
@@ -138,6 +147,56 @@ class TestCodexRegister:
         assert _run("--exe-path", str(tmp_path / "nope.exe")) == 3
         assert env["runner"].calls == []
         assert "ms-access-mcp executable not found" in capsys.readouterr().err
+
+    def test_non_dict_entry_conflicts_then_force_replaces(self, env, capsys):
+        """S11: a non-object [mcp_servers.ms-access] is a differing entry."""
+        config = _seed_config(env, '[mcp_servers]\nms-access = "junk"\n')
+        before = config.read_bytes()
+        assert _run("--exe-path", str(env["exe"])) == 1
+        assert env["runner"].calls == []
+        assert "conflict" in capsys.readouterr().err
+        assert config.read_bytes() == before
+
+        assert _run("--force", "--exe-path", str(env["exe"])) == 0
+        assert env["runner"].calls == [_add_argv(env["exe"])]
+        assert config.read_bytes() == before
+
+
+class TestCodexHarnessCliFailures:
+    """S8: a CLI that hangs or cannot be launched is one Error line and exit 1."""
+
+    def test_timeout_exits_1_naming_the_command(self, env, capsys):
+        env["runner"].script = [subprocess.TimeoutExpired([CODEX, "mcp", "add"], 120)]
+        assert _run("--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "codex mcp add timed out after 120s" in err
+        assert len(env["runner"].calls) == 1
+        assert not (env["home"] / ".codex" / "config.toml").exists()
+
+    def test_oserror_exits_1_naming_the_command(self, env, capsys):
+        env["runner"].script = [OSError("cannot execute")]
+        assert _run("--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "cannot run codex mcp add: cannot execute" in err
+        assert not (env["home"] / ".codex" / "config.toml").exists()
+
+
+class TestCodexUnreadableConfig:
+    """S10: an unreadable config.toml exits 1 with no write and no CLI call."""
+
+    def test_unreadable_config_exits_1(self, env, capsys):
+        config = env["home"] / ".codex" / "config.toml"
+        config.mkdir(parents=True)
+        assert _run("--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "cannot read" in err
+        assert "config.toml" in err
+        assert env["runner"].calls == []
+        assert config.is_dir()
+        assert list(config.parent.glob("*.bak-*")) == []
 
 
 class TestCodexRemove:

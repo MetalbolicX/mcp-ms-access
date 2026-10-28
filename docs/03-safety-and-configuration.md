@@ -140,13 +140,23 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
   transaction for project scope (`.mcp.json`). User (`--global`) and local
   (`--local`) scopes are never written directly: `~/.claude.json`
   (`$CLAUDE_CONFIG_DIR/.claude.json`) is read only to detect conflicts, and
-  changes run through `claude mcp add-json` / `claude mcp remove`.
+  changes run through `claude mcp add-json` / `claude mcp remove`. Because
+  `add-json` refuses an existing name, `--force` removes first and, if the add
+  then fails, re-adds the previous entry with its exact JSON; the message says
+  whether the entry was restored or is now missing (exit 1 either way). On
+  Windows the local-scope `projects` key is matched case-insensitively.
 - Codex client registration: `configure codex` has no scope flags. The user
   config `~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is parsed read-only
   with `tomllib` to detect a conflicting `[mcp_servers.ms-access]`, and every
   change runs through `codex mcp add ms-access -- <exe> <args...>` or
-  `codex mcp remove ms-access`. Malformed TOML exits 1 without a CLI call; a
-  missing `codex` exits 3.
+  `codex mcp remove ms-access`. `codex mcp add` replaces an existing name in
+  place, so `--force` issues a single add and no remove. Malformed TOML exits 1
+  without a CLI call; a missing `codex` exits 3.
+- Unreadable harness configs and harness CLI launch failures: an `OSError`
+  while reading `.claude.json`, `config.toml`, `.pi/mcp.json` or `.mcp.json`,
+  and a `claude`/`codex` call that times out (120 s) or cannot be launched,
+  exit 1 with one `Error:` line naming the file or command — no write and no
+  traceback.
 
 ## Documentation split (dedupe map)
 

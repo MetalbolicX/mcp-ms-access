@@ -1060,7 +1060,9 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
 
     Project scope (default) edits ./.mcp.json. User (--global) and local (--local)
     scopes go through `claude mcp add-json/remove`, because Claude Code owns
-    ~/.claude.json and rewrites it while running.
+    ~/.claude.json and rewrites it while running. With --force the previous entry
+    is removed first (claude refuses to add over a name) and re-added if the add
+    fails, so the message always says whether an entry survives.
 
     Exit codes:
         0: registered, removed, or no-op
@@ -1093,8 +1095,17 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
     if entry is None:
         return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
     add_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(entry)]
+    restore_argv = None
+    if existing is not None:
+        restore_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(existing)]
     result = harness_config.register_via_cli(
-        existing, entry, force=args.force, add_argv=add_argv, remove_argv=remove_argv, where=where
+        existing,
+        entry,
+        force=args.force,
+        add_argv=add_argv,
+        where=where,
+        remove_argv=remove_argv,
+        restore_argv=restore_argv,
     )
     return _report_configure_result(result, where)
 
@@ -1104,7 +1115,8 @@ def _cmd_configure_codex(args: argparse.Namespace) -> int:
 
     Codex has no scope flags: it keeps MCP servers only in the user config
     ($CODEX_HOME/config.toml, else ~/.codex/config.toml). That file is read
-    read-only with tomllib; changes run through `codex mcp add|remove`.
+    read-only with tomllib; changes run through `codex mcp add|remove`, and
+    `codex mcp add` replaces an existing entry in place, so --force never removes.
 
     Exit codes:
         0: registered, removed, or no-op
@@ -1128,9 +1140,8 @@ def _cmd_configure_codex(args: argparse.Namespace) -> int:
         return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
     entry = {"command": launch[0], "args": launch[1]}
     add_argv = [codex, "mcp", "add", harness_config.SERVER_NAME, "--", launch[0], *launch[1]]
-    result = harness_config.register_via_cli(
-        existing, entry, force=args.force, add_argv=add_argv, remove_argv=remove_argv, where=where
-    )
+    # `codex mcp add` replaces an existing name in place, so --force needs no remove step.
+    result = harness_config.register_via_cli(existing, entry, force=args.force, add_argv=add_argv, where=where)
     return _report_configure_result(result, where)
 
 

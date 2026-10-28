@@ -28,16 +28,21 @@ Full 13-gate qualification (requires local MS Access): `uv run python scripts/st
 
 Every target accepts `--remove`, `--force`, `--profile <name>`, and
 `--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
-nothing; a different existing `ms-access` entry is refused (exit 1) unless you
-pass `--force`. Files are backed up as `<file>.bak-<timestamp>` before they are
-replaced. A missing `ms-access-mcp` executable exits 3. Pi reads the project
-file only after you trust the project; run `pi mcp list` to check the connection.
-Claude Code's user and local scopes live in `~/.claude.json`, which Claude Code
-rewrites while it runs, so those scopes are changed only through the `claude`
-CLI (exit 3 if it is not on PATH); check with `claude mcp list`. Codex is
-changed only through its own CLI (`codex mcp add` / `codex mcp remove`):
-`~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is read only to detect
-conflicts, so check the result with `codex mcp list`.
+nothing; a different existing `ms-access` entry (including one that is not an
+object) is refused (exit 1) unless you pass `--force`. Files are backed up as
+`<file>.bak-<timestamp>` before they are replaced, and an unreadable config file
+or a harness CLI that cannot be launched (or times out) exits 1 with one
+`Error:` line naming the file or command. A missing `ms-access-mcp` executable
+exits 3. Pi reads the project file only after you trust the project; run
+`pi mcp list` to check the connection. Claude Code's user and local scopes live
+in `~/.claude.json`, which Claude Code rewrites while it runs, so those scopes
+are changed only through the `claude` CLI (exit 3 if it is not on PATH);
+`--force` removes the old entry before adding and restores it if the add fails.
+Check with `claude mcp list`. Codex is changed only through its own CLI
+(`codex mcp add` / `codex mcp remove`): `~/.codex/config.toml`
+(`$CODEX_HOME/config.toml`) is read only to detect conflicts, and `codex mcp add`
+replaces an existing entry in place, so `--force` never removes first. Check the
+result with `codex mcp list`.
 
 ## Documentation
 

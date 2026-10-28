@@ -20,14 +20,20 @@ CLAUDE = "C:/bin/claude.exe"
 
 
 class FakeRunner:
-    def __init__(self, returncode: int = 0, stderr: str = "") -> None:
+    """Record argv, replaying `script` (return codes or exceptions) when it is set."""
+
+    def __init__(self, returncode: int = 0, stderr: str = "", *, script: list = ()) -> None:
         self.calls: list[list[str]] = []
         self.returncode = returncode
         self.stderr = stderr
+        self.script: list = list(script)
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
-        return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
+        step = self.script.pop(0) if self.script else self.returncode
+        if isinstance(step, BaseException):
+            raise step
+        return subprocess.CompletedProcess(argv, step, "", self.stderr)
 
 
 @pytest.fixture
@@ -120,6 +126,7 @@ class TestClaudeCliScopes:
         _seed_state(env, {"mcpServers": {"ms-access": {"type": "stdio", "command": "old"}}})
         assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 0
         calls = env["runner"].calls
+        assert len(calls) == 2
         assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
         assert calls[1][:6] == [CLAUDE, "mcp", "add-json", "-s", "user", "ms-access"]
 
@@ -162,3 +169,118 @@ class TestClaudeCliScopes:
     def test_missing_executable_exits_3(self, env, tmp_path):
         assert _run("--global", "--exe-path", str(tmp_path / "nope.exe")) == 3
         assert env["runner"].calls == []
+
+
+class TestClaudeHarnessCliFailures:
+    """S8: a CLI that hangs or cannot be launched is one Error line and exit 1."""
+
+    def test_timeout_exits_1_naming_the_command(self, env, capsys):
+        env["runner"].script = [subprocess.TimeoutExpired([CLAUDE, "mcp", "add-json"], 120)]
+        assert _run("--global", "--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "claude mcp add-json timed out after 120s" in err
+        assert len(env["runner"].calls) == 1
+        assert not (env["home"] / ".claude.json").exists()
+
+    def test_oserror_exits_1_naming_the_command(self, env, capsys):
+        env["runner"].script = [OSError("cannot execute")]
+        assert _run("--local", "--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "cannot run claude mcp add-json: cannot execute" in err
+        assert not (env["home"] / ".claude.json").exists()
+
+
+class TestClaudeForceRestores:
+    """S9: a failed --force add restores the previous entry when it can."""
+
+    def _seed_conflict(self, env) -> dict:
+        previous = {"type": "stdio", "command": "old.exe", "args": ["mcp"]}
+        _seed_state(env, {"otherKey": 1, "mcpServers": {"ms-access": previous}})
+        return previous
+
+    def test_failed_add_restores_previous_entry(self, env, capsys):
+        previous = self._seed_conflict(env)
+        state = env["home"] / ".claude.json"
+        before = state.read_bytes()
+        env["runner"].script = [0, 1, 0]
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 1
+        calls = env["runner"].calls
+        assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
+        assert json.loads(calls[1][6]) == _entry(env["exe"])
+        assert calls[2][:6] == [CLAUDE, "mcp", "add-json", "-s", "user", "ms-access"]
+        assert json.loads(calls[2][6]) == previous
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "the previous ms-access entry was restored" in err
+        assert state.read_bytes() == before
+
+    def test_failed_restore_reports_missing_entry(self, env, capsys):
+        previous = self._seed_conflict(env)
+        env["runner"].script = [0, 1, 1]
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 1
+        calls = env["runner"].calls
+        assert len(calls) == 3
+        assert json.loads(calls[2][6]) == previous
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "could not be restored and is now missing from Claude Code user scope" in err
+        assert "was restored" not in err
+
+
+class TestClaudeUnreadableState:
+    """S10: an unreadable ~/.claude.json exits 1 with no write and no CLI call."""
+
+    @pytest.mark.parametrize("flag", ["--global", "--local"])
+    def test_unreadable_state_exits_1(self, env, flag, capsys):
+        state = env["home"] / ".claude.json"
+        state.mkdir()
+        assert _run(flag, "--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "cannot read" in err
+        assert ".claude.json" in err
+        assert env["runner"].calls == []
+        assert state.is_dir()
+        assert list(env["home"].glob("*.bak-*")) == []
+
+
+class TestClaudeNonDictEntry:
+    """S11: a non-object existing entry is a differing entry, not a crash."""
+
+    def test_non_dict_entry_conflicts_then_force_replaces(self, env, capsys):
+        state = _seed_state(env, {"mcpServers": {"ms-access": "junk"}})
+        before = state.read_bytes()
+        assert _run("--global", "--exe-path", str(env["exe"])) == 1
+        assert "conflict" in capsys.readouterr().err
+        assert env["runner"].calls == []
+        assert state.read_bytes() == before
+
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 0
+        calls = env["runner"].calls
+        assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
+        assert json.loads(calls[1][6]) == _entry(env["exe"])
+        assert state.read_bytes() == before
+
+
+class TestClaudeLocalProjectKeyCase:
+    """S12: on Windows the projects key is matched case-insensitively."""
+
+    def test_windows_matches_key_case_insensitively(self, env, monkeypatch, capsys):
+        path = env["project"].resolve().as_posix()
+        odd_key = path.upper()
+        assert odd_key != path
+        _seed_state(env, {"projects": {odd_key: {"mcpServers": {"ms-access": {"type": "stdio", "command": "old"}}}}})
+        monkeypatch.setattr(harness_config, "_is_windows", lambda: True)
+        assert _run("--local", "--exe-path", str(env["exe"])) == 1
+        assert env["runner"].calls == []
+        assert "conflict" in capsys.readouterr().err
+
+    def test_non_windows_keeps_the_exact_match_only(self, env, monkeypatch, capsys):
+        path = env["project"].resolve().as_posix()
+        _seed_state(env, {"projects": {path.upper(): {"mcpServers": {"ms-access": {"command": "old"}}}}})
+        monkeypatch.setattr(harness_config, "_is_windows", lambda: False)
+        assert _run("--local", "--exe-path", str(env["exe"])) == 0
+        assert len(env["runner"].calls) == 1
+        assert "Registered ms-access in Claude Code local scope" in capsys.readouterr().err

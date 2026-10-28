@@ -125,6 +125,56 @@ class TestConfigurePiConflicts:
         assert _run("--exe-path", str(tmp_path / "nope.exe")) == 3
         assert not (env["project"] / ".pi").exists()
 
+    def test_non_dict_entry_conflicts_then_force_replaces(self, env, capsys):
+        """S11: a non-object existing entry is a differing entry, not a crash."""
+        target = env["project"] / ".pi" / "mcp.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"mcpServers": {"ms-access": ["junk"]}}))
+        before = target.read_bytes()
+        assert _run("--exe-path", str(env["exe"])) == 1
+        assert target.read_bytes() == before
+        assert list(target.parent.glob("*.bak-*")) == []
+        assert "conflict" in capsys.readouterr().err
+
+        assert _run("--force", "--exe-path", str(env["exe"])) == 0
+        assert json.loads(target.read_text())["mcpServers"]["ms-access"] == _expected_entry(env["exe"])
+        assert len(list(target.parent.glob("*.bak-*"))) == 1
+
+
+class TestConfigurePiUnreadableConfig:
+    """S10: an unreadable mcp.json exits 1 with no write."""
+
+    def _unreadable(self, env) -> Path:
+        target = env["project"] / ".pi" / "mcp.json"
+        target.mkdir(parents=True)
+        return target
+
+    def test_register_on_unreadable_file_exits_1(self, env, capsys):
+        target = self._unreadable(env)
+        assert _run("--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "cannot read" in err
+        assert "mcp.json" in err
+        assert target.is_dir()
+        assert list(target.parent.glob("*.bak-*")) == []
+
+    def test_remove_on_unreadable_file_exits_1(self, env, capsys):
+        target = self._unreadable(env)
+        assert _run("--remove") == 1
+        assert "cannot read" in capsys.readouterr().err
+        assert target.is_dir()
+
+    def test_remove_with_non_dict_mcp_servers_exits_1(self, env, capsys):
+        """S11: remove_json neither crashes nor writes on a malformed mcpServers."""
+        target = env["project"] / ".pi" / "mcp.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"mcpServers": "junk"}))
+        before = target.read_bytes()
+        assert _run("--remove") == 1
+        assert "no usable mcpServers object" in capsys.readouterr().err
+        assert target.read_bytes() == before
+
 
 class TestConfigurePiRemove:
     def test_remove_deletes_only_ms_access(self, env, capsys):
