@@ -132,6 +132,10 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
 - OpenCode client registration: `configure opencode` writes config with a
   timestamped backup (`opencode_config.py:173-307`; spec
   `openspec/specs/opencode-config`).
+- Pi client registration: `configure pi` merges `mcpServers.ms-access` into
+  `.pi/mcp.json` or, with `--global`, `~/.pi/agent/mcp.json`, reusing the same
+  backup and atomic replace (`harness_config.py`). No external validator runs:
+  `pi mcp list` connects every configured server and fails on unrelated ones.
 
 ## Documentation split (dedupe map)
 

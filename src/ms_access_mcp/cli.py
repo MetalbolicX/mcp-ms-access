@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from . import harness_config
 from .application.automation import AutomationUseCases
 from .application.database import DatabaseUseCases, Err
 from .application.documentation import EvidenceDoc
@@ -1002,6 +1003,58 @@ def _cmd_configure_opencode(args: argparse.Namespace) -> int:
 
 
 # =============================================================================
+# Configure Pi / Claude Code / Codex Subcommands
+# =============================================================================
+
+
+def _resolve_server_launch(args: argparse.Namespace) -> tuple[str, list[str]] | None:
+    """Resolve (command, args) for the server from --exe-path/--python-mode/PATH."""
+    if args.python_mode:
+        exe_path: Path | None = Path(sys.executable).resolve()
+    else:
+        exe_path = _resolve_exe_path(args.exe_path)
+    if exe_path is None:
+        return None
+    return harness_config.server_argv(exe_path, args.profile or "core", module_mode=args.python_mode)
+
+
+def _report_configure_result(result: harness_config.Result, where: Path | str) -> int:
+    """Print the outcome of a harness registration and return its exit code."""
+    if not result.ok:
+        print(f"Error: {result.message}", file=sys.stderr)
+        return 1
+    name = harness_config.SERVER_NAME
+    lines = {
+        "registered": f"Registered {name} in {where}",
+        "unchanged": f"{name} already registered in {where}; nothing to do",
+        "removed": f"Removed {name} from {where}",
+        "absent": f"{name} not registered in {where}; nothing to do",
+    }
+    print(lines[result.message], file=sys.stderr)
+    return 0
+
+
+def _cmd_configure_pi(args: argparse.Namespace) -> int:
+    """Handle: configure pi [--global] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, or unreadable mcp.json
+        3: ms-access-mcp executable not found
+    """
+    target = harness_config.pi_target(args.global_scope, Path.cwd())
+    if args.remove:
+        return _report_configure_result(harness_config.remove_json(target), target)
+    launch = _resolve_server_launch(args)
+    if launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    command, command_args = launch
+    entry = {"command": command, "args": command_args}
+    return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
+
+
+# =============================================================================
 # Credentials Subcommands
 # =============================================================================
 
@@ -1231,6 +1284,26 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
     exe_path_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
     exe_path_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")
     opencode_parser.set_defaults(func=_cmd_configure_opencode)
+
+    pi_parser = configure_subparsers.add_parser(
+        "pi",
+        help="Register or remove ms-access-mcp in Pi's mcp.json",
+        description="Write mcpServers.ms-access to .pi/mcp.json in the current directory, "
+        "or to ~/.pi/agent/mcp.json ($PI_CODING_AGENT_DIR/mcp.json) with --global.",
+    )
+    pi_parser.add_argument("--global", action="store_true", dest="global_scope", help="Target the user-level ~/.pi/agent/mcp.json")
+    _add_server_entry_args(pi_parser)
+    pi_parser.set_defaults(func=_cmd_configure_pi)
+
+
+def _add_server_entry_args(parser: argparse.ArgumentParser) -> None:
+    """Arguments shared by the pi/claude/codex configure targets."""
+    parser.add_argument("--remove", action="store_true", help="Remove the ms-access entry instead of registering")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing ms-access entry that differs")
+    parser.add_argument("--profile", type=str, default="core", help="MCP profile (default: core)")
+    exe_group = parser.add_mutually_exclusive_group()
+    exe_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
+    exe_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")
 
 
 def _build_credentials_parser(sub: argparse._SubParsersAction) -> None:

@@ -14,6 +14,23 @@ uv run ms-access-mcp --version
 Fast local gate (mirrors CI): `uv run python scripts/qualify.py`.
 Full 13-gate qualification (requires local MS Access): `uv run python scripts/step5_qualify.py`.
 
+## Register with an agent harness
+
+`ms-access-mcp configure <harness>` adds the stdio server under the name
+`ms-access`, launched as `<absolute ms-access-mcp> mcp --profile core`.
+
+| Harness | Command | Default target | User-level target |
+|---|---|---|---|
+| opencode | `configure opencode` | `./opencode.json` | `--global`: `~/.config/opencode/opencode.json` |
+| Pi | `configure pi` | `./.pi/mcp.json` | `--global`: `~/.pi/agent/mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`) |
+
+Every target accepts `--remove`, `--force`, `--profile <name>`, and
+`--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
+nothing; a different existing `ms-access` entry is refused (exit 1) unless you
+pass `--force`. Files are backed up as `<file>.bak-<timestamp>` before they are
+replaced. A missing `ms-access-mcp` executable exits 3. Pi reads the project
+file only after you trust the project; run `pi mcp list` to check the connection.
+
 ## Documentation
 
 Engineering reference (as-built) lives under `docs/`:
