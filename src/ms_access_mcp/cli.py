@@ -948,8 +948,32 @@ def _run_validator(target_dir: Path) -> str:
             shutil.rmtree(sandbox_root, ignore_errors=True)
 
 
+def _fail(message: str) -> int:
+    """Print one ``Error:`` line for a configure step that failed early and return exit 1."""
+    print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def _allowed_dirs_env(folders: list[str] | None) -> dict[str, str] | harness_config.Err:
+    """Turn repeated ``--allow-dir`` values into the env mapping the server reads.
+
+    Each folder is resolved to an absolute path and joined with ``;`` the way
+    ``safety.allowed_dirs_from_env`` splits ``ACCESS_MCP_ALLOWED_DIRS``. Returns
+    ``{}`` when no folder was requested, so callers keep writing the entry shape
+    they always wrote. A folder that does not exist is an Err naming it, raised
+    before any file is written or any harness CLI runs.
+    """
+    if not folders:
+        return {}
+    resolved = [Path(folder).expanduser().resolve() for folder in folders]
+    missing = [path for path in resolved if not path.is_dir()]
+    if missing:
+        return harness_config.Err(message=f"allowed folder not found: {', '.join(str(path) for path in missing)}")
+    return {harness_config.ALLOWED_DIRS_ENV: ";".join(str(path) for path in resolved)}
+
+
 def _cmd_configure_opencode(args: argparse.Namespace) -> int:
-    """Handle: configure opencode [--global] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+    """Handle: configure opencode [--global] [--remove] [--force] [--profile] [--allow-dir] [--exe-path|--python-mode].
 
     Exit codes:
         0: success, no-op, or skipped (validator unavailable + warned)
@@ -988,7 +1012,15 @@ def _cmd_configure_opencode(args: argparse.Namespace) -> int:
             print(f"Error: {result.message}", file=sys.stderr)
             return 1
     else:
-        entry = entry_from(exe_path, profile=args.profile or "core", module_mode=module_mode)
+        allowed = _allowed_dirs_env(args.allow_dirs)
+        if isinstance(allowed, harness_config.Err):
+            return _fail(allowed.message)
+        entry = entry_from(
+            exe_path,
+            profile=args.profile or "core",
+            module_mode=module_mode,
+            environment=allowed or None,
+        )
         result = register(
             target,
             entry,
@@ -1036,11 +1068,15 @@ def _report_configure_result(result: harness_config.Result, where: Path | str) -
 
 
 def _cmd_configure_pi(args: argparse.Namespace) -> int:
-    """Handle: configure pi [--global] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+    """Handle: configure pi [--global] [--remove] [--force] [--profile] [--allow-dir] [--exe-path|--python-mode].
+
+    Project scope (no --global) also enables Pi's MCP built-ins in
+    .pi/settings.json, because a ``-builtin:mcp`` entry in the user settings
+    would otherwise keep this project's server from loading.
 
     Exit codes:
         0: registered, removed, or no-op
-        1: conflict without --force, or unreadable mcp.json
+        1: conflict without --force, or an unreadable mcp.json/settings.json
         3: ms-access-mcp executable not found
     """
     target = harness_config.pi_target(args.global_scope, Path.cwd())
@@ -1050,19 +1086,37 @@ def _cmd_configure_pi(args: argparse.Namespace) -> int:
     if launch is None:
         print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
         return 3
+    allowed = _allowed_dirs_env(args.allow_dirs)
+    if isinstance(allowed, harness_config.Err):
+        return _fail(allowed.message)
+    if not args.global_scope:
+        # Read and update the project settings first: a malformed settings file
+        # must leave .pi/mcp.json unwritten.
+        settings_path = harness_config.pi_settings_target(Path.cwd())
+        settings = harness_config.enable_pi_builtins(settings_path)
+        if not settings.ok:
+            return _fail(settings.message)
+        if settings.message == "enabled":
+            print(f"Enabled Pi built-in MCP for this project in {settings_path}", file=sys.stderr)
     command, command_args = launch
-    entry = {"command": command, "args": command_args}
+    entry: dict[str, object] = {"command": command, "args": command_args}
+    if allowed:
+        entry["env"] = allowed
     return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
 
 
 def _cmd_configure_claude(args: argparse.Namespace) -> int:
-    """Handle: configure claude [--global|--local] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+    """Handle: configure claude [--global|--local] [--remove] [--force] [--profile] [--allow-dir] [--exe-path|--python-mode].
 
     Project scope (default) edits ./.mcp.json. User (--global) and local (--local)
     scopes go through `claude mcp add-json/remove`, because Claude Code owns
     ~/.claude.json and rewrites it while running. With --force the previous entry
     is removed first (claude refuses to add over a name) and re-added if the add
-    fails, so the message always says whether an entry survives.
+    fails, so the message always says whether an entry survives. A previous entry
+    whose env holds anything other than ACCESS_MCP_ALLOWED_DIRS (a secret) is
+    never passed back on a command line.
+
+    --allow-dir is written as the entry's env object, in every scope.
 
     Exit codes:
         0: registered, removed, or no-op
@@ -1075,7 +1129,17 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
     if not args.remove and launch is None:
         print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
         return 3
-    entry = None if launch is None else {"type": "stdio", "command": launch[0], "args": launch[1]}
+    environment: dict[str, str] | None = None
+    if not args.remove:
+        allowed = _allowed_dirs_env(args.allow_dirs)
+        if isinstance(allowed, harness_config.Err):
+            return _fail(allowed.message)
+        environment = allowed or None
+    entry: dict[str, object] | None = (
+        None if launch is None else {"type": "stdio", "command": launch[0], "args": launch[1]}
+    )
+    if entry is not None and environment:
+        entry["env"] = environment
 
     if scope == "project":
         target = Path.cwd() / ".mcp.json"
@@ -1098,8 +1162,8 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
     restore_argv = None
     restore_note = None
     if existing is not None:
-        if isinstance(existing, dict) and "env" in existing:
-            # An entry holding environment variables must never travel on a command line.
+        if harness_config.env_blocks_restore(existing):
+            # An entry holding secrets must never travel on a command line.
             restore_note = "holds environment variables, so it was not re-added on a command line"
         else:
             restore_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(existing)]
@@ -1117,7 +1181,7 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
 
 
 def _cmd_configure_codex(args: argparse.Namespace) -> int:
-    """Handle: configure codex [--remove] [--force] [--profile] [--exe-path|--python-mode].
+    """Handle: configure codex [--remove] [--force] [--profile] [--allow-dir] [--exe-path|--python-mode].
 
     Codex has no scope flags: it keeps MCP servers only in the user config
     ($CODEX_HOME/config.toml, else ~/.codex/config.toml). That file is read
@@ -1138,14 +1202,23 @@ def _cmd_configure_codex(args: argparse.Namespace) -> int:
     if not args.remove and launch is None:
         print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
         return 3
+    allowed: dict[str, str] = {}
+    if launch is not None:
+        requested = _allowed_dirs_env(args.allow_dirs)
+        if isinstance(requested, harness_config.Err):
+            return _fail(requested.message)
+        allowed = requested
     existing = harness_config.codex_existing()
     if isinstance(existing, harness_config.Err):
         return _report_configure_result(existing, where)
     remove_argv = [codex, "mcp", "remove", harness_config.SERVER_NAME]
     if launch is None:
         return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
-    entry = {"command": launch[0], "args": launch[1]}
-    add_argv = [codex, "mcp", "add", harness_config.SERVER_NAME, "--", launch[0], *launch[1]]
+    entry: dict[str, object] = {"command": launch[0], "args": launch[1]}
+    env_argv = [token for key, value in allowed.items() for token in ("--env", f"{key}={value}")]
+    if allowed:
+        entry["env"] = allowed
+    add_argv = [codex, "mcp", "add", harness_config.SERVER_NAME, *env_argv, "--", launch[0], *launch[1]]
     # `codex mcp add` replaces an existing name in place, so --force needs no remove step.
     result = harness_config.register_via_cli(existing, entry, force=args.force, add_argv=add_argv, where=where)
     return _report_configure_result(result, where)
@@ -1377,6 +1450,14 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
     opencode_parser.add_argument("--remove", action="store_true", help="Remove mcp.ms-access entry instead of registering")
     opencode_parser.add_argument("--force", action="store_true", help="Overwrite existing entry with different command")
     opencode_parser.add_argument("--profile", type=str, default="core", help="MCP profile (default: core)")
+    opencode_parser.add_argument(
+        "--allow-dir",
+        action="append",
+        dest="allow_dirs",
+        metavar="FOLDER",
+        help="Folder the server may open databases in, resolved to an absolute path and stored as "
+        "ACCESS_MCP_ALLOWED_DIRS (repeatable; default: none)",
+    )
     exe_path_group = opencode_parser.add_mutually_exclusive_group()
     exe_path_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
     exe_path_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")
@@ -1386,7 +1467,8 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
         "pi",
         help="Register or remove ms-access-mcp in Pi's mcp.json",
         description="Write mcpServers.ms-access to .pi/mcp.json in the current directory, "
-        "or to ~/.pi/agent/mcp.json ($PI_CODING_AGENT_DIR/mcp.json) with --global.",
+        "or to ~/.pi/agent/mcp.json ($PI_CODING_AGENT_DIR/mcp.json) with --global. "
+        "Project scope also enables the MCP built-ins in .pi/settings.json.",
     )
     pi_parser.add_argument("--global", action="store_true", dest="global_scope", help="Target the user-level ~/.pi/agent/mcp.json")
     _add_server_entry_args(pi_parser)
@@ -1419,6 +1501,14 @@ def _add_server_entry_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--remove", action="store_true", help="Remove the ms-access entry instead of registering")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing ms-access entry that differs")
     parser.add_argument("--profile", type=str, default="core", help="MCP profile (default: core)")
+    parser.add_argument(
+        "--allow-dir",
+        action="append",
+        dest="allow_dirs",
+        metavar="FOLDER",
+        help="Folder the server may open databases in, resolved to an absolute path and stored as "
+        "ACCESS_MCP_ALLOWED_DIRS (repeatable; default: none)",
+    )
     exe_group = parser.add_mutually_exclusive_group()
     exe_group.add_argument("--exe-path", type=str, default=None, help="Absolute path to ms-access-mcp executable")
     exe_group.add_argument("--python-mode", action="store_true", help="Use sys.executable with -m ms_access_mcp (portable distribution)")

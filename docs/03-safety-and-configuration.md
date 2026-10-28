@@ -14,7 +14,7 @@ variables + CLI flags + the two credential stores (below).
 
 | Variable | Values / format | Default | Effect | Enforcement |
 |---|---|---|---|---|
-| `ACCESS_MCP_ALLOWED_DIRS` | `;`-separated absolute dirs (Windows) | unset → path guard rejects writes outside CWD-scoped checks | Path allowlist for all database access | `safety.py:15,62`; `cli_format.py:11`; `server.py:17` |
+| `ACCESS_MCP_ALLOWED_DIRS` | `;`-separated absolute dirs (Windows) | set by `configure <harness> --allow-dir <folder>` for that harness; unset → the path guard rejects every path | Path allowlist for all database access | `safety.py:15,62`; `cli_format.py:11`; `server.py:17`; `cli.py` configure targets |
 | `ACCESS_MCP_PROFILE` | one of 8 profile names | unset → `core` | Tool surface for MCP server / `mcp` subcommand | `profiles.py:84-95,130`; `cli.py:1479` |
 | `ACCESS_MCP_BACKEND` | `auto \| odbc \| com \| dao` | `auto` | Backend adapter selection; invalid value raises at normalization | `backends/__init__.py:80,121-181` |
 | `ACCESS_MCP_ENABLE_VBA_WRITES` | `1 \| true \| yes` (casefolded) | unset → **off** | Opt-in gate for 10 VBA/macro write tools | `application/automation.py:68-76` |
@@ -132,10 +132,37 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
 - OpenCode client registration: `configure opencode` writes config with a
   timestamped backup (`opencode_config.py:173-307`; spec
   `openspec/specs/opencode-config`).
+- Allowed folders: every `configure` target accepts repeated
+  `--allow-dir <folder>`. Each folder is resolved to an absolute path and stored
+  as the single value of `ACCESS_MCP_ALLOWED_DIRS` (`;`-joined) in the shape the
+  harness reads: `environment` for the opencode entry, `env` for the Pi and
+  Claude Code JSON entries (including Claude's `add-json` payload), and
+  `--env ACCESS_MCP_ALLOWED_DIRS=<value>` for `codex mcp add`. Without the flag
+  no `env`/`environment` key is written, so entries registered earlier keep
+  matching. A folder that does not exist exits 1 naming it, with no write and no
+  harness CLI call. Allowed folders take part in the conflict rule: an existing
+  entry whose `env`/`environment` differs is refused unless `--force`; a compare
+  only happens when the flag is given, so an entry carrying other env keys is
+  neither matched nor clobbered by a plain re-run. The server opens no database
+  until `ACCESS_MCP_ALLOWED_DIRS` is set, because
+  `safety.allowed_dirs_from_env()` returns `[]` and `is_path_allowed` then
+  rejects every path.
 - Pi client registration: `configure pi` merges `mcpServers.ms-access` into
   `.pi/mcp.json` or, with `--global`, `~/.pi/agent/mcp.json`, reusing the same
   backup and atomic replace (`harness_config.py`). No external validator runs:
   `pi mcp list` connects every configured server and fails on unrelated ones.
+- Pi project built-ins: project scope (no `--global`, not `--remove`) also
+  ensures `./.pi/settings.json` carries `+builtin:mcp` and `+builtin:codemode` in
+  its `extensions` list, because a `-builtin:<name>` entry in project settings
+  overrides the user setting. It removes the `-builtin:mcp` / `-builtin:codemode`
+  entries from that project list, appends the missing `+` entries, keeps every
+  other key and entry, backs the file up and replaces it atomically, and creates
+  it when absent; an already-enabled file is not written. stderr reports
+  `Enabled Pi built-in MCP for this project in <path>` only when it wrote. The
+  settings file is read before `.pi/mcp.json`, so a malformed or unreadable
+  settings file exits 1 naming it and writes neither file. `--global` and
+  `--remove` never touch it. Pi still loads a project's MCP servers only after
+  the project is trusted.
 - Claude Code client registration: `configure claude` uses the same
   transaction for project scope (`.mcp.json`). User (`--global`) and local
   (`--local`) scopes are never written directly: `~/.claude.json`
@@ -144,17 +171,19 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
   `add-json` refuses an existing name, `--force` removes first and, if the add
   then fails, re-adds the previous entry with its exact JSON; the message says
   whether the entry was restored or is now missing (exit 1 either way) and
-  keeps the restore attempt's own exit code and stderr. A previous entry that
-  holds an `env` object is never re-added on a command line, so its values can
-  never surface in a process listing; the message says it was not re-added. On
+  keeps the restore attempt's own exit code and stderr. A previous entry whose
+  `env` holds any key other than `ACCESS_MCP_ALLOWED_DIRS` (a folder path, not a
+  secret) is never re-added on a command line, so secret values can never
+  surface in a process listing; the message says it was not re-added. On
   Windows the local-scope `projects` key is matched case-insensitively.
 - Codex client registration: `configure codex` has no scope flags. The user
   config `~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is parsed read-only
   with `tomllib` to detect a conflicting `[mcp_servers.ms-access]`, and every
-  change runs through `codex mcp add ms-access -- <exe> <args...>` or
-  `codex mcp remove ms-access`. `codex mcp add` replaces an existing name in
+  change runs through `codex mcp add ms-access [--env K=V] -- <exe> <args...>`
+  or `codex mcp remove ms-access`. `codex mcp add` replaces an existing name in
   place, so `--force` issues a single add and no remove. Malformed TOML exits 1
-  without a CLI call; a missing `codex` exits 3.
+  without a CLI call; a missing `codex` exits 3. Allowed folders are compared
+  against the entry's TOML `env` table.
 - Unreadable harness configs and harness CLI launch failures: an `OSError`
   while reading `.claude.json`, `config.toml`, `.pi/mcp.json` or `.mcp.json`,
   and a `claude`/`codex` call that times out (120 s) or cannot be launched,

@@ -659,3 +659,83 @@ class TestConfigureOpencodeHelp:
             with pytest.raises(SystemExit) as exc_info:
                 cli.main()
             assert exc_info.value.code == 0
+
+
+# =============================================================================
+# per-project-configure S1-S4 — --allow-dir on opencode
+# =============================================================================
+
+
+class TestConfigureOpencodeAllowDirs:
+    """S1-S4: --allow-dir becomes the `environment` object the server reads."""
+
+    def _run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+        monkeypatch.chdir(tmp_path)
+        fake_exe = tmp_path / "ms-access-mcp.exe"
+        fake_exe.touch()
+        with patch.object(sys, "argv", [
+            "ms-access-mcp", "configure", "opencode",
+            "--exe-path", str(fake_exe), *argv,
+        ]):
+            with patch.object(cli, "_run_validator", return_value="ok"):
+                return cli.main()
+
+    def test_dot_is_written_as_the_absolute_folder(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", ".") == 0
+        entry = json.loads((tmp_path / "opencode.json").read_text())["mcp"]["ms-access"]
+        assert entry["environment"] == {"ACCESS_MCP_ALLOWED_DIRS": str(tmp_path.resolve())}
+
+    def test_two_folders_are_semicolon_joined(self, tmp_path, monkeypatch):
+        first = tmp_path / "data"
+        second = tmp_path / "backups"
+        first.mkdir()
+        second.mkdir()
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", "data", "--allow-dir", "backups") == 0
+        entry = json.loads((tmp_path / "opencode.json").read_text())["mcp"]["ms-access"]
+        assert entry["environment"] == {"ACCESS_MCP_ALLOWED_DIRS": f"{first.resolve()};{second.resolve()}"}
+
+    def test_missing_folder_exits_1_and_writes_nothing(self, tmp_path, monkeypatch, capsys):
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", "nope") == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "nope" in err
+        assert not (tmp_path / "opencode.json").exists()
+
+    def test_without_flag_the_entry_has_no_environment_key(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch) == 0
+        entry = json.loads((tmp_path / "opencode.json").read_text())["mcp"]["ms-access"]
+        assert set(entry) == {"type", "command", "enabled", "timeout"}
+
+    def test_differing_folders_conflict_then_force_replaces(self, tmp_path, monkeypatch, capsys):
+        config_path = tmp_path / "opencode.json"
+        seeded = {
+            "type": "local",
+            "command": [str((tmp_path / "ms-access-mcp.exe").resolve()), "mcp", "--profile", "core"],
+            "enabled": True,
+            "timeout": 30000,
+            "environment": {"ACCESS_MCP_ALLOWED_DIRS": "C:/elsewhere"},
+        }
+        config_path.write_text(json.dumps({"mcp": {"ms-access": seeded}}))
+        before = config_path.read_bytes()
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", ".") == 1
+        assert config_path.read_bytes() == before
+        assert "conflict" in capsys.readouterr().err
+
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", ".", "--force") == 0
+        entry = json.loads(config_path.read_text())["mcp"]["ms-access"]
+        assert entry["environment"] == {"ACCESS_MCP_ALLOWED_DIRS": str(tmp_path.resolve())}
+
+    def test_same_folders_do_not_conflict(self, tmp_path, monkeypatch, capsys):
+        config_path = tmp_path / "opencode.json"
+        seeded = {
+            "type": "local",
+            "command": [str((tmp_path / "ms-access-mcp.exe").resolve()), "mcp", "--profile", "core"],
+            "enabled": True,
+            "timeout": 30000,
+            "environment": {"ACCESS_MCP_ALLOWED_DIRS": str(tmp_path.resolve())},
+        }
+        config_path.write_text(json.dumps({"mcp": {"ms-access": seeded}}))
+        assert self._run(tmp_path, monkeypatch, "--allow-dir", ".") == 0
+        entry = json.loads(config_path.read_text())["mcp"]["ms-access"]
+        assert entry["environment"] == {"ACCESS_MCP_ALLOWED_DIRS": str(tmp_path.resolve())}
+        assert "conflict" not in capsys.readouterr().err
