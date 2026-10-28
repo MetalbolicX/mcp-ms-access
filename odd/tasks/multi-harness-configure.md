@@ -153,3 +153,11 @@ restore where the Claude entry is absent.
   ruff and pyright clean; full unit suite 2315 passed, 3 skipped. `assess` on
   9cd99f7..d0da83f: reviewDue false (medium, under budget), so no review ran. README and
   docs/03 now state that env-bearing entries are never passed back on a command line.
+- L15 (stop-hook review): the hook reported an unreviewed target f0854c55 (8 files, 549
+  lines, base 0f64805); no user disposition to skip it existed, so it ran. Lineage
+  review-8b756449b31d5a1e: first group capture admitted risk+resilience but refused the
+  readability payload at admission (reviewer emitted an unknown `evidence` field; payload
+  preserved under .git/gentle-ai/rejected-results/), fresh STATUS re-offered only
+  readability+reliability, second group completed: state approved, acknowledgement burned
+  authority. 16 informational findings, no blockers; recurring themes remain the Codex
+  in-place `--force` assumption (live check pending) and the remove-to-restore window.
