@@ -24,6 +24,7 @@ Full 13-gate qualification (requires local MS Access): `uv run python scripts/st
 | opencode | `configure opencode` | `./opencode.json` | `--global`: `~/.config/opencode/opencode.json` |
 | Pi | `configure pi` | `./.pi/mcp.json` | `--global`: `~/.pi/agent/mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`) |
 | Claude Code | `configure claude` | `./.mcp.json` (project scope) | `--global`: user scope; `--local`: local scope, both via `claude mcp add-json` |
+| Codex | `configure codex` | user config only: `~/.codex/config.toml` (`$CODEX_HOME`) via `codex mcp add` | n/a |
 
 Every target accepts `--remove`, `--force`, `--profile <name>`, and
 `--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
@@ -33,7 +34,10 @@ replaced. A missing `ms-access-mcp` executable exits 3. Pi reads the project
 file only after you trust the project; run `pi mcp list` to check the connection.
 Claude Code's user and local scopes live in `~/.claude.json`, which Claude Code
 rewrites while it runs, so those scopes are changed only through the `claude`
-CLI (exit 3 if it is not on PATH); check with `claude mcp list`.
+CLI (exit 3 if it is not on PATH); check with `claude mcp list`. Codex is
+changed only through its own CLI (`codex mcp add` / `codex mcp remove`):
+`~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is read only to detect
+conflicts, so check the result with `codex mcp list`.
 
 ## Documentation
 

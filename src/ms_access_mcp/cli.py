@@ -1099,6 +1099,41 @@ def _cmd_configure_claude(args: argparse.Namespace) -> int:
     return _report_configure_result(result, where)
 
 
+def _cmd_configure_codex(args: argparse.Namespace) -> int:
+    """Handle: configure codex [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Codex has no scope flags: it keeps MCP servers only in the user config
+    ($CODEX_HOME/config.toml, else ~/.codex/config.toml). That file is read
+    read-only with tomllib; changes run through `codex mcp add|remove`.
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, malformed TOML, or codex CLI failure
+        3: ms-access-mcp executable or codex CLI not found
+    """
+    where = "Codex user config"
+    codex = shutil.which("codex")
+    if codex is None:
+        print("Error: codex not found on PATH; install the Codex CLI", file=sys.stderr)
+        return 3
+    launch = None if args.remove else _resolve_server_launch(args)
+    if not args.remove and launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    existing = harness_config.codex_existing()
+    if isinstance(existing, harness_config.Err):
+        return _report_configure_result(existing, where)
+    remove_argv = [codex, "mcp", "remove", harness_config.SERVER_NAME]
+    if launch is None:
+        return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
+    entry = {"command": launch[0], "args": launch[1]}
+    add_argv = [codex, "mcp", "add", harness_config.SERVER_NAME, "--", launch[0], *launch[1]]
+    result = harness_config.register_via_cli(
+        existing, entry, force=args.force, add_argv=add_argv, remove_argv=remove_argv, where=where
+    )
+    return _report_configure_result(result, where)
+
+
 # =============================================================================
 # Credentials Subcommands
 # =============================================================================
@@ -1316,7 +1351,7 @@ def _build_doctor_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
-    """Add configure > opencode subcommand family."""
+    """Add configure > opencode/pi/claude/codex subcommand family."""
     configure_parser = sub.add_parser("configure", help="Configure ms-access-mcp integration")
     configure_subparsers = configure_parser.add_subparsers(dest="configure_action")
 
@@ -1351,6 +1386,15 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
     claude_scope.add_argument("--local", action="store_true", dest="local_scope", help="Claude Code local scope (this project, only you), via the claude CLI")
     _add_server_entry_args(claude_parser)
     claude_parser.set_defaults(func=_cmd_configure_claude)
+
+    codex_parser = configure_subparsers.add_parser(
+        "codex",
+        help="Register or remove ms-access-mcp in Codex",
+        description="Register ms-access in the Codex user config (~/.codex/config.toml, $CODEX_HOME) "
+        "by running `codex mcp add ms-access -- <exe> mcp --profile core`.",
+    )
+    _add_server_entry_args(codex_parser)
+    codex_parser.set_defaults(func=_cmd_configure_codex)
 
 
 def _add_server_entry_args(parser: argparse.ArgumentParser) -> None:

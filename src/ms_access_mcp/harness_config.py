@@ -4,8 +4,9 @@ opencode keeps its own module (opencode_config). This module covers harnesses
 that share the common ``mcpServers`` JSON shape (Pi, Claude Code project scope)
 and reuses opencode_config's backup + atomic-write primitives for them.
 
-Files a harness owns and rewrites itself (Claude Code's ~/.claude.json) are only
-read here, for conflict detection; changes go through the harness's own CLI.
+Files a harness owns and rewrites itself (Claude Code's ~/.claude.json, Codex's
+config.toml) are only read here, for conflict detection; changes go through the
+harness's own CLI.
 
 Results carry a status token in ``message`` so the CLI owns the wording:
 "registered", "unchanged", "removed", "absent".
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 from .opencode_config import Err, Ok, Result, entry_from, load, write_atomic
@@ -111,6 +113,34 @@ def claude_existing(scope: str, cwd: Path) -> dict | None | Err:
     if scope == "local":
         state = state.get("projects", {}).get(cwd.resolve().as_posix(), {})
     return state.get("mcpServers", {}).get(SERVER_NAME)
+
+
+def codex_config_path() -> Path:
+    """Codex keeps MCP servers in $CODEX_HOME/config.toml or ~/.codex/config.toml."""
+    codex_home = os.environ.get("CODEX_HOME")
+    if codex_home:
+        return Path(codex_home).expanduser() / "config.toml"
+    return Path.home() / ".codex" / "config.toml"
+
+
+def codex_existing() -> dict | None | Err:
+    """Read [mcp_servers.ms-access] from the Codex user config, without writing.
+
+    Codex owns the file and rewrites it while running, so it is never modified here.
+    """
+    path = codex_config_path()
+    if not path.exists():
+        return None
+    try:
+        with path.open("rb") as handle:
+            config = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        return Err(message=f"{path.name} is not valid TOML: {exc}")
+    servers = config.get("mcp_servers")
+    if not isinstance(servers, dict):
+        return None
+    entry = servers.get(SERVER_NAME)
+    return entry if isinstance(entry, dict) else None
 
 
 # =============================================================================

@@ -141,6 +141,12 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
   (`--local`) scopes are never written directly: `~/.claude.json`
   (`$CLAUDE_CONFIG_DIR/.claude.json`) is read only to detect conflicts, and
   changes run through `claude mcp add-json` / `claude mcp remove`.
+- Codex client registration: `configure codex` has no scope flags. The user
+  config `~/.codex/config.toml` (`$CODEX_HOME/config.toml`) is parsed read-only
+  with `tomllib` to detect a conflicting `[mcp_servers.ms-access]`, and every
+  change runs through `codex mcp add ms-access -- <exe> <args...>` or
+  `codex mcp remove ms-access`. Malformed TOML exits 1 without a CLI call; a
+  missing `codex` exits 3.
 
 ## Documentation split (dedupe map)
 
