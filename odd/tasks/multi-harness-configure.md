@@ -44,6 +44,20 @@ ours to edit; the harness's own CLI where the harness owns the file.
 | T3 | S4, S5 | worker (context backstop), test-first | 1e52375 (done) |
 | T4 | S7 | dropped: docs ship with each behavior commit | n/a |
 
+## Follow-ups (native review, informational, not fixed here)
+
+Review lineage `review-7cebfa485d12f8ad` (high tier, 4 lenses) returned `approved` with 18
+non-blocking findings. Highest-value ones:
+
+- `harness_config.py` `run_cli`: `subprocess.TimeoutExpired` is not caught, so a hung
+  `claude`/`codex` surfaces a traceback instead of the `Error:` line and exit 1.
+- `codex_existing` catches only `TOMLDecodeError`; `OSError` on the read path escapes.
+- `same_entry` assumes the existing entry is a dict; a non-dict entry raises `TypeError`.
+- `register_via_cli` with `--force` removes then adds; if the add fails, the old entry is gone.
+- Claude local-scope key uses `Path.resolve().as_posix()`; a differing drive-letter case
+  could miss the entry and skip conflict detection.
+- Readability suggestions: duplicated error strings, helper duplication in tests.
+
 ## Log
 
 - L1 (user, verbatim): "The current feature of this project CLI is to configure the MCP server for opencode AI harness. However, I want you to make a search to implement the MCP for other popular harnesses such as Codex, Claude code and Pi agent (now v1 has native mcp support). You can get the memories of the opencode"
@@ -80,3 +94,8 @@ ours to edit; the harness's own CLI where the harness owns the file.
   subprocess in harness_config.py); inspect stopped with `managed_assets_outdated`,
   whose continuation `gentle-ai.exe sync --agent pi` changes the user's Pi install
   and needs the user's decision.
+- L9 (close, review completed): codegraph 1.6.2 installed via scoop (main bucket, hash
+  verified) plus a `shim.exe`-based `codegraph.exe` in ~/scoop/shims, because the release
+  ships only a `.cmd` shim, which Go `exec` and Node `spawn` refuse. `gentle-ai sync --agent pi`
+  then succeeded. Review lineage review-7cebfa485d12f8ad: 4 lenses, 10 files, 999 lines,
+  state approved; acknowledgement burned authority. 18 informational findings recorded above.
