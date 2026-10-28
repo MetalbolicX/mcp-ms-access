@@ -1,0 +1,164 @@
+"""Tests for `configure claude` — Claude Code MCP registration (S2, S3, S5).
+
+Project scope is a file transaction on .mcp.json. User and local scopes go
+through the `claude` CLI, which owns ~/.claude.json; a fake runner records argv.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from ms_access_mcp import cli, harness_config
+
+CLAUDE = "C:/bin/claude.exe"
+
+
+class FakeRunner:
+    def __init__(self, returncode: int = 0, stderr: str = "") -> None:
+        self.calls: list[list[str]] = []
+        self.returncode = returncode
+        self.stderr = stderr
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.chdir(project)
+    exe = tmp_path / "ms-access-mcp.exe"
+    exe.touch()
+    runner = FakeRunner()
+    monkeypatch.setattr(harness_config, "run_cli", runner)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: CLAUDE if name == "claude" else None)
+    return {"home": home, "project": project, "exe": exe, "runner": runner}
+
+
+def _run(*argv: str) -> int:
+    with patch.object(sys, "argv", ["ms-access-mcp", "configure", "claude", *argv]):
+        return cli.main()
+
+
+def _entry(exe: Path) -> dict:
+    return {"type": "stdio", "command": str(exe.resolve()), "args": ["mcp", "--profile", "core"]}
+
+
+def _seed_state(env, data: dict) -> Path:
+    path = env["home"] / ".claude.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+class TestClaudeProjectScope:
+    def test_default_writes_project_mcp_json_without_cli(self, env, monkeypatch, capsys):
+        monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+        assert _run("--exe-path", str(env["exe"])) == 0
+        target = env["project"] / ".mcp.json"
+        assert json.loads(target.read_text()) == {"mcpServers": {"ms-access": _entry(env["exe"])}}
+        assert env["runner"].calls == []
+        assert f"Registered ms-access in {target}" in capsys.readouterr().err
+
+    def test_project_conflict_needs_force(self, env):
+        target = env["project"] / ".mcp.json"
+        target.write_text(json.dumps({"mcpServers": {"ms-access": {"command": "old"}}}))
+        assert _run("--exe-path", str(env["exe"])) == 1
+        assert _run("--force", "--exe-path", str(env["exe"])) == 0
+        assert json.loads(target.read_text())["mcpServers"]["ms-access"] == _entry(env["exe"])
+
+    def test_project_remove(self, env):
+        target = env["project"] / ".mcp.json"
+        target.write_text(json.dumps({"mcpServers": {"ms-access": {"command": "a"}, "x": {"command": "b"}}}))
+        assert _run("--remove") == 0
+        assert json.loads(target.read_text()) == {"mcpServers": {"x": {"command": "b"}}}
+
+
+class TestClaudeCliScopes:
+    @pytest.mark.parametrize(("flag", "scope"), [("--global", "user"), ("--local", "local")])
+    def test_register_calls_add_json(self, env, flag, scope, capsys):
+        assert _run(flag, "--exe-path", str(env["exe"])) == 0
+        [call] = env["runner"].calls
+        assert call[:6] == [CLAUDE, "mcp", "add-json", "-s", scope, "ms-access"]
+        assert json.loads(call[6]) == _entry(env["exe"])
+        assert not (env["project"] / ".mcp.json").exists()
+        assert not (env["home"] / ".claude.json").exists()
+        assert f"Registered ms-access in Claude Code {scope} scope" in capsys.readouterr().err
+
+    def test_global_and_local_are_mutually_exclusive(self, env):
+        with pytest.raises(SystemExit) as exc:
+            _run("--global", "--local", "--exe-path", str(env["exe"]))
+        assert exc.value.code == 2
+        assert env["runner"].calls == []
+
+    def test_identical_user_entry_is_noop(self, env, capsys):
+        _seed_state(env, {"mcpServers": {"ms-access": _entry(env["exe"])}})
+        assert _run("--global", "--exe-path", str(env["exe"])) == 0
+        assert env["runner"].calls == []
+        assert "already registered" in capsys.readouterr().err
+
+    def test_local_conflict_reads_project_key_and_refuses(self, env, capsys):
+        key = env["project"].resolve().as_posix()
+        _seed_state(env, {"projects": {key: {"mcpServers": {"ms-access": {"type": "stdio", "command": "old"}}}}})
+        assert _run("--local", "--exe-path", str(env["exe"])) == 1
+        assert env["runner"].calls == []
+        assert "conflict" in capsys.readouterr().err
+
+    def test_force_removes_then_adds(self, env):
+        _seed_state(env, {"mcpServers": {"ms-access": {"type": "stdio", "command": "old"}}})
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 0
+        calls = env["runner"].calls
+        assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
+        assert calls[1][:6] == [CLAUDE, "mcp", "add-json", "-s", "user", "ms-access"]
+
+    def test_honours_claude_config_dir(self, env, tmp_path, monkeypatch):
+        state_dir = tmp_path / "claude-state"
+        state_dir.mkdir()
+        (state_dir / ".claude.json").write_text(json.dumps({"mcpServers": {"ms-access": _entry(env["exe"])}}))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(state_dir))
+        assert _run("--global", "--exe-path", str(env["exe"])) == 0
+        assert env["runner"].calls == []
+
+    def test_remove_existing_calls_remove(self, env):
+        _seed_state(env, {"mcpServers": {"ms-access": {"command": "a"}}})
+        assert _run("--global", "--remove") == 0
+        assert env["runner"].calls == [[CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]]
+
+    def test_remove_absent_is_noop(self, env, capsys):
+        assert _run("--local", "--remove") == 0
+        assert env["runner"].calls == []
+        assert "not registered" in capsys.readouterr().err
+
+    def test_missing_claude_cli_exits_3(self, env, monkeypatch, capsys):
+        monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+        assert _run("--global", "--exe-path", str(env["exe"])) == 3
+        assert env["runner"].calls == []
+        assert "claude not found on PATH" in capsys.readouterr().err
+
+    def test_cli_failure_exits_1_with_its_message(self, env, capsys):
+        env["runner"].returncode = 1
+        env["runner"].stderr = "Invalid configuration"
+        assert _run("--global", "--exe-path", str(env["exe"])) == 1
+        assert "Invalid configuration" in capsys.readouterr().err
+
+    def test_malformed_state_exits_1_without_cli_call(self, env, capsys):
+        (env["home"] / ".claude.json").write_text("{oops")
+        assert _run("--global", "--exe-path", str(env["exe"])) == 1
+        assert env["runner"].calls == []
+        assert "not valid JSON" in capsys.readouterr().err
+
+    def test_missing_executable_exits_3(self, env, tmp_path):
+        assert _run("--global", "--exe-path", str(tmp_path / "nope.exe")) == 3
+        assert env["runner"].calls == []

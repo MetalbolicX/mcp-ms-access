@@ -107,6 +107,7 @@ flags: `--db --backend --json --yes --allow-write` (`cli.py:40-46`).
 | `doctor` | Diagnostics (`--json/--deep`) |
 | `configure opencode` | Register/remove opencode client config |
 | `configure pi` | Register/remove Pi `mcp.json` entry |
+| `configure claude` | Register/remove Claude Code entry (project `.mcp.json`; user/local via `claude` CLI) |
 | `credentials` | set/list/remove db passwords; profile set/list/remove connection refs |
 | `db` | open/close/list/active connections |
 | `tables` `schema` `indexes` `relationships` `stats` `props` | Introspection |

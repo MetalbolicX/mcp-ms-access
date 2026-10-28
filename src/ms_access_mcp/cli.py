@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
 import os
 import shutil
@@ -1054,6 +1055,50 @@ def _cmd_configure_pi(args: argparse.Namespace) -> int:
     return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
 
 
+def _cmd_configure_claude(args: argparse.Namespace) -> int:
+    """Handle: configure claude [--global|--local] [--remove] [--force] [--profile] [--exe-path|--python-mode].
+
+    Project scope (default) edits ./.mcp.json. User (--global) and local (--local)
+    scopes go through `claude mcp add-json/remove`, because Claude Code owns
+    ~/.claude.json and rewrites it while running.
+
+    Exit codes:
+        0: registered, removed, or no-op
+        1: conflict without --force, unreadable config, or claude CLI failure
+        3: ms-access-mcp executable or claude CLI not found
+    """
+    scope = "user" if args.global_scope else "local" if args.local_scope else "project"
+    name = harness_config.SERVER_NAME
+    launch = None if args.remove else _resolve_server_launch(args)
+    if not args.remove and launch is None:
+        print("Error: ms-access-mcp executable not found; use --exe-path to specify", file=sys.stderr)
+        return 3
+    entry = None if launch is None else {"type": "stdio", "command": launch[0], "args": launch[1]}
+
+    if scope == "project":
+        target = Path.cwd() / ".mcp.json"
+        if entry is None:
+            return _report_configure_result(harness_config.remove_json(target), target)
+        return _report_configure_result(harness_config.register_json(target, entry, force=args.force), target)
+
+    claude = shutil.which("claude")
+    if claude is None:
+        print("Error: claude not found on PATH; install Claude Code or use the project scope", file=sys.stderr)
+        return 3
+    where = f"Claude Code {scope} scope"
+    existing = harness_config.claude_existing(scope, Path.cwd())
+    if isinstance(existing, harness_config.Err):
+        return _report_configure_result(existing, where)
+    remove_argv = [claude, "mcp", "remove", "-s", scope, name]
+    if entry is None:
+        return _report_configure_result(harness_config.remove_via_cli(existing, remove_argv), where)
+    add_argv = [claude, "mcp", "add-json", "-s", scope, name, json.dumps(entry)]
+    result = harness_config.register_via_cli(
+        existing, entry, force=args.force, add_argv=add_argv, remove_argv=remove_argv, where=where
+    )
+    return _report_configure_result(result, where)
+
+
 # =============================================================================
 # Credentials Subcommands
 # =============================================================================
@@ -1294,6 +1339,18 @@ def _build_configure_parser(sub: argparse._SubParsersAction) -> None:
     pi_parser.add_argument("--global", action="store_true", dest="global_scope", help="Target the user-level ~/.pi/agent/mcp.json")
     _add_server_entry_args(pi_parser)
     pi_parser.set_defaults(func=_cmd_configure_pi)
+
+    claude_parser = configure_subparsers.add_parser(
+        "claude",
+        help="Register or remove ms-access-mcp in Claude Code",
+        description="Write mcpServers.ms-access to .mcp.json in the current directory (project scope), "
+        "or run `claude mcp add-json` for the user (--global) or local (--local) scope.",
+    )
+    claude_scope = claude_parser.add_mutually_exclusive_group()
+    claude_scope.add_argument("--global", action="store_true", dest="global_scope", help="Claude Code user scope (all projects), via the claude CLI")
+    claude_scope.add_argument("--local", action="store_true", dest="local_scope", help="Claude Code local scope (this project, only you), via the claude CLI")
+    _add_server_entry_args(claude_parser)
+    claude_parser.set_defaults(func=_cmd_configure_claude)
 
 
 def _add_server_entry_args(parser: argparse.ArgumentParser) -> None:

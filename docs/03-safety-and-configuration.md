@@ -136,6 +136,11 @@ writability. Output plain or `--json`; exit 0/1. Deep probe requires
   `.pi/mcp.json` or, with `--global`, `~/.pi/agent/mcp.json`, reusing the same
   backup and atomic replace (`harness_config.py`). No external validator runs:
   `pi mcp list` connects every configured server and fails on unrelated ones.
+- Claude Code client registration: `configure claude` uses the same
+  transaction for project scope (`.mcp.json`). User (`--global`) and local
+  (`--local`) scopes are never written directly: `~/.claude.json`
+  (`$CLAUDE_CONFIG_DIR/.claude.json`) is read only to detect conflicts, and
+  changes run through `claude mcp add-json` / `claude mcp remove`.
 
 ## Documentation split (dedupe map)
 

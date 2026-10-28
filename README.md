@@ -23,6 +23,7 @@ Full 13-gate qualification (requires local MS Access): `uv run python scripts/st
 |---|---|---|---|
 | opencode | `configure opencode` | `./opencode.json` | `--global`: `~/.config/opencode/opencode.json` |
 | Pi | `configure pi` | `./.pi/mcp.json` | `--global`: `~/.pi/agent/mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`) |
+| Claude Code | `configure claude` | `./.mcp.json` (project scope) | `--global`: user scope; `--local`: local scope, both via `claude mcp add-json` |
 
 Every target accepts `--remove`, `--force`, `--profile <name>`, and
 `--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
@@ -30,6 +31,9 @@ nothing; a different existing `ms-access` entry is refused (exit 1) unless you
 pass `--force`. Files are backed up as `<file>.bak-<timestamp>` before they are
 replaced. A missing `ms-access-mcp` executable exits 3. Pi reads the project
 file only after you trust the project; run `pi mcp list` to check the connection.
+Claude Code's user and local scopes live in `~/.claude.json`, which Claude Code
+rewrites while it runs, so those scopes are changed only through the `claude`
+CLI (exit 3 if it is not on PATH); check with `claude mcp list`.
 
 ## Documentation
 
