@@ -34,6 +34,19 @@ ours to edit; the harness's own CLI where the harness owns the file.
   in `configure opencode`; executable not found -> exit 3, nothing written.
 - S6 `configure opencode` behavior and output stay unchanged.
 - S7 Help text, README and docs/02, docs/03 describe the new targets.
+- S8 A harness CLI call that times out or cannot be launched (`subprocess.TimeoutExpired`,
+  `OSError`) ends with one `Error:` line naming the command and exit 1, never a traceback.
+- S9 `--force` never leaves the user without an entry when it can avoid it. Codex: no
+  remove step, because `codex mcp add` replaces an existing name in place. Claude
+  user/local: after `remove`, a failed `add-json` re-adds the previous entry with its exact
+  JSON; the error says whether the previous entry was restored or is now missing. Exit 1.
+- S10 An unreadable harness config (`OSError` on read: `.claude.json`, `config.toml`,
+  `.pi/mcp.json`, `.mcp.json`) ends with `Error:` naming the file and exit 1, with no write
+  and no CLI call.
+- S11 An existing `ms-access` entry that is not an object counts as a differing entry:
+  exit 1 `conflict` without `--force`; replaced with `--force`. No `TypeError`.
+- S12 On Windows, the Claude local-scope lookup matches the `projects` key
+  case-insensitively (`c:/x` and `C:/x` are the same project).
 
 ## Tasks
 
@@ -43,6 +56,7 @@ ours to edit; the harness's own CLI where the harness owns the file.
 | T2 | S2, S3, S5 | inline, test-first | f1081d0 (done) |
 | T3 | S4, S5 | worker (context backstop), test-first | 1e52375 (done) |
 | T4 | S7 | dropped: docs ship with each behavior commit | n/a |
+| T5 | S8-S12 | worker (context backstop), test-first | be13f5f (done) |
 
 ## Follow-ups (native review, informational, not fixed here)
 
@@ -57,6 +71,12 @@ non-blocking findings. Highest-value ones:
 - Claude local-scope key uses `Path.resolve().as_posix()`; a differing drive-letter case
   could miss the entry and skip conflict detection.
 - Readability suggestions: duplicated error strings, helper duplication in tests.
+
+Resolved by T5 (be13f5f): timeout/launch errors, unreadable configs, non-dict entries,
+Codex in-place `--force`, Claude `--force` restore, Windows project-key case.
+Still open from review `review-c3b560be97d244c1` (4 suggestions): the restore message drops
+the restore command's own error detail, and there is a short window between remove and
+restore where the Claude entry is absent.
 
 ## Log
 
@@ -99,3 +119,14 @@ non-blocking findings. Highest-value ones:
   ships only a `.cmd` shim, which Go `exec` and Node `spawn` refuse. `gentle-ai sync --agent pi`
   then succeeded. Review lineage review-7cebfa485d12f8ad: 4 lenses, 10 files, 999 lines,
   state approved; acknowledgement burned authority. 18 informational findings recorded above.
+- L10 (user, verbatim, answering "Want me to start on it?" about follow-up #1: timeout,
+  --force restore, malformed/unreadable configs, Claude local key case): "Yes"
+- L11 (evidence, T5, gentle-ai-worker + parent re-run): RED 17 failed / 42 passed across
+  the three configure files (tracebacks for TimeoutExpired, OSError, PermissionError,
+  non-dict entry; codex remove+add; claude no restore; missing `_is_windows`). GREEN 91
+  passed (parent re-run identical); ruff and pyright clean. Live with claude 2.1.302:
+  register rc0, other profile conflict rc1, `--force` rc0 with profile full stored, corrupt
+  state rc1 with one Error line. Codex still fake-runner only. Full unit suite: 2313
+  passed, 3 skipped, exit 0. Native review review-c3b560be97d244c1 (resilience,
+  reliability; 7 files, 418 lines): approved, acknowledgement burned authority; 4
+  suggestions only.
