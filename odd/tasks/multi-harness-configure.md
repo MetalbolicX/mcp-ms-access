@@ -62,7 +62,7 @@ ours to edit; the harness's own CLI where the harness owns the file.
 | T3 | S4, S5 | worker (context backstop), test-first | 1e52375 (done) |
 | T4 | S7 | dropped: docs ship with each behavior commit | n/a |
 | T5 | S8-S12 | worker (context backstop), test-first | be13f5f (done) |
-| T6 | S13 | inline, test-first | pending |
+| T6 | S13 | inline, test-first | d0da83f (done) |
 
 ## Follow-ups (native review, informational, not fixed here)
 
@@ -148,3 +148,8 @@ restore where the Claude entry is absent.
   restore failure detail dropped; duplicated FakeRunner and add-json argv construction.
 - L13 (user, verbatim, choosing the commit I proposed for findings 1 and 4):
   "Run the commit"
+- L14 (evidence, T6): RED 2 failed (restore detail absent; the env-bearing entry was
+  re-added, proving the argv exposure), GREEN 61 passed in the three configure files;
+  ruff and pyright clean; full unit suite 2315 passed, 3 skipped. `assess` on
+  9cd99f7..d0da83f: reviewDue false (medium, under budget), so no review ran. README and
+  docs/03 now state that env-bearing entries are never passed back on a command line.
