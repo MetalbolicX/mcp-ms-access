@@ -39,10 +39,10 @@ ours to edit; the harness's own CLI where the harness owns the file.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S5, S6 | inline, test-first | pending |
-| T2 | S2, S3, S5 | inline, test-first | pending |
-| T3 | S4, S5 | inline, test-first | pending |
-| T4 | S7 | inline | pending |
+| T1 | S1, S5, S6 | inline, test-first | 14a9ac8 (done) |
+| T2 | S2, S3, S5 | inline, test-first | f1081d0 (done) |
+| T3 | S4, S5 | worker (context backstop), test-first | 1e52375 (done) |
+| T4 | S7 | dropped: docs ship with each behavior commit | n/a |
 
 ## Log
 
@@ -57,3 +57,26 @@ ours to edit; the harness's own CLI where the harness owns the file.
   `codex` is not installed locally, so Codex is verified only against a fake runner.
 - L4 (decision): no external validator for Pi/Claude files: `pi mcp list` and
   `claude mcp list` connect to every server and fail on unrelated ones.
+- L5 (evidence, T1): RED 13 failed (`invalid choice: 'pi'`), GREEN 14 passed;
+  configure/surface suites 71 passed after pinning the new family member; ruff and
+  pyright clean on changed files. Live: `configure pi --global --python-mode` with an
+  isolated `PI_CODING_AGENT_DIR`, then `pi mcp list` -> "ms-access: connected, 21 tools", rc 0.
+- L6 (evidence, T2): RED 16 errors (no `run_cli`), GREEN 39 passed; ruff and pyright
+  clean. Live drill with real claude 2.1.302 and a sandboxed `CLAUDE_CONFIG_DIR`:
+  user register rc0 -> rerun "already registered" rc0 -> other profile conflict rc1 ->
+  `--force` rc0 -> `--local` rc0 (rerun no-op, so the projects key matches) -> project
+  `.mcp.json` rc0 -> remove rc0 -> remove again "not registered" rc0;
+  `claude mcp list` -> "ms-access ... Connected".
+- L7 (evidence, T3, gentle-ai-worker + parent re-run): RED 12 failed (`invalid choice:
+  'codex'`), GREEN 12 passed; configure suites 74 passed; ruff and pyright clean.
+  Not verified live: codex is not installed, so only the fake runner proves the argv.
+- L8 (close): full unit suite 2 failed / 2294 passed / 3 skipped. Both failures are
+  `test_cli_configure.py::TestConfigureOpencodeS5CwdDefault` ("opencode debug config
+  validation failed"): those tests run the real, unmocked `opencode` validator. They pass
+  alone on HEAD (2 passed) and with every configure suite together (113 passed); the
+  diff against main removes no opencode code (only one docstring line). Treated as the
+  known environment-dependent flake in that file (plans 041/049), not fixed here.
+  Native review: assess on main..HEAD -> reviewDue high_risk (process_boundary,
+  subprocess in harness_config.py); inspect stopped with `managed_assets_outdated`,
+  whose continuation `gentle-ai.exe sync --agent pi` changes the user's Pi install
+  and needs the user's decision.
