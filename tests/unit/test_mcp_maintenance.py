@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 from mcp.types import TextContent
@@ -25,6 +26,8 @@ class TestMaintenanceToolRegistry:
             "maintenance_diagnose_environment",
             "maintenance_repair_with_access_cli",
             "maintenance_salvage_database",
+            "maintenance_trusted_locations_list",
+            "maintenance_trusted_locations_check",
             "convert_legacy_database",
         }
         actual = set(_TOOLS.keys())
@@ -36,16 +39,32 @@ class TestMaintenanceToolRegistry:
         assert "maintenance_recover_access" not in _TOOLS
         assert "recover_access" not in _TOOLS
 
+    def test_no_mcp_tool_can_add_or_remove_trusted_locations(self):
+        from ms_access_mcp.mcp_tools.maintenance import _TOOLS
+
+        offenders = [
+            name
+            for name in _TOOLS
+            if "trusted_location" in name and ("add" in name or "remove" in name)
+        ]
+        assert offenders == []
+        assert {
+            name for name in _TOOLS if "trusted_location" in name
+        } == {
+            "maintenance_trusted_locations_list",
+            "maintenance_trusted_locations_check",
+        }
+
 
 class TestMaintenanceRegister:
     """Test register() adds correct tools."""
 
-    def test_register_adds_seven_tools(self):
-        from ms_access_mcp.mcp_tools.maintenance import register
+    def test_register_adds_every_tool(self):
+        from ms_access_mcp.mcp_tools.maintenance import _TOOLS, register
 
         mock_mcp = MagicMock()
         register(mock_mcp)
-        assert mock_mcp.add_tool.call_count == 10
+        assert mock_mcp.add_tool.call_count == len(_TOOLS) == 12
 
 
 class TestMaintenanceConnectedCompactRepair:
@@ -244,3 +263,112 @@ class TestMaintenanceErrorPath:
         data = json.loads(block.text)
         assert data["success"] is False
         assert "not found" in data["error"].lower()
+
+
+OFFICE = "Software\\Microsoft\\Office"
+TL = "Software\\Microsoft\\Office\\16.0\\Access\\Security\\Trusted Locations"
+
+
+def _trusted_registry():
+    """Office 16.0 install trusting ``C:\\Work\\App`` for this user."""
+    from tests.helpers.fake_registry import FakeRegistry
+
+    reg = FakeRegistry()
+    reg.add_key("HKCU", f"{OFFICE}\\16.0\\Access")
+    reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "C:\\Work\\App\\", "Description": "mine"})
+    return reg
+
+
+class TestMaintenanceTrustedLocationsTools:
+    """S8: read-only trusted-location tools, `to_mcp_result(_result_to_dict(...))`."""
+
+    def test_list_returns_locations(self, monkeypatch):
+        from ms_access_mcp.mcp_tools import maintenance
+
+        monkeypatch.setattr(maintenance, "_trusted_location_registry", _trusted_registry)
+
+        result = maintenance.maintenance_trusted_locations_list()
+
+        payload = json.loads(result.content[0].text)
+        assert result.isError is False
+        assert payload["success"] is True
+        assert payload["data"]["office_version"] == "16.0"
+        assert [loc["key"] for loc in payload["data"]["locations"]] == ["Location0"]
+
+    def test_check_reports_trusted_folder(self, monkeypatch, tmp_path):
+        from ms_access_mcp.mcp_tools import maintenance
+        from tests.helpers.fake_registry import FakeRegistry
+
+        reg = FakeRegistry()
+        reg.add_key("HKCU", f"{OFFICE}\\16.0\\Access")
+        reg.add_key(
+            "HKCU",
+            f"{TL}\\Location0",
+            {"Path": str(tmp_path) + "\\", "Description": "mine"},
+        )
+        monkeypatch.setattr(maintenance, "_trusted_location_registry", lambda: reg)
+        database = tmp_path / "frontend.accdb"
+        database.write_bytes(b"fake database")
+
+        result = maintenance.maintenance_trusted_locations_check(str(database))
+
+        payload = json.loads(result.content[0].text)
+        assert result.isError is False
+        assert payload["data"]["is_trusted"] is True
+        assert payload["data"]["match"]["key"] == "Location0"
+
+    def test_check_reports_untrusted_folder(self, monkeypatch):
+        from ms_access_mcp.mcp_tools import maintenance
+
+        monkeypatch.setattr(maintenance, "_trusted_location_registry", _trusted_registry)
+
+        result = maintenance.maintenance_trusted_locations_check("C:\\Elsewhere")
+
+        payload = json.loads(result.content[0].text)
+        assert payload["data"]["is_trusted"] is False
+
+    def test_missing_office_reports_error(self, monkeypatch):
+        from ms_access_mcp.mcp_tools import maintenance
+        from tests.helpers.fake_registry import FakeRegistry
+
+        monkeypatch.setattr(maintenance, "_trusted_location_registry", FakeRegistry)
+
+        result = maintenance.maintenance_trusted_locations_list()
+
+        payload = json.loads(result.content[0].text)
+        assert result.isError is True
+        assert "Microsoft Access settings not found" in payload["error"]
+
+    def test_off_windows_reports_error(self, monkeypatch):
+        from ms_access_mcp.mcp_tools import maintenance
+
+        monkeypatch.setattr(maintenance.sys, "platform", "linux")
+        monkeypatch.setattr(maintenance, "_trusted_location_registry", _trusted_registry)
+
+        result = maintenance.maintenance_trusted_locations_list()
+
+        payload = json.loads(result.content[0].text)
+        assert result.isError is True
+        assert "Windows" in payload["error"]
+
+
+class TestDiagnoseEnvironmentReportsTrustedLocation:
+    """S7: diagnose with a database path also reports that folder's trust."""
+
+    def test_diagnose_passes_path_to_use_case(self, tmp_path):
+        from ms_access_mcp.application.database import Ok
+        from ms_access_mcp.mcp_tools.maintenance import maintenance_diagnose_environment
+
+        database = tmp_path / "db.accdb"
+        database.write_bytes(b"fake database")
+        with patch(
+            "ms_access_mcp.mcp_tools.maintenance.MaintenanceUseCases"
+        ) as MockUC:
+            instance = MockUC.return_value
+            instance.diagnose_environment.return_value = Ok(
+                data=[{"name": "trusted_location", "passed": True, "message": "trusted", "details": {}}],
+                rowcount=0,
+            )
+            result = maintenance_diagnose_environment(str(database))
+        assert result.isError is False
+        assert instance.diagnose_environment.call_args.args == (str(database),)

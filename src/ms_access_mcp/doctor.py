@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .errors import strip_password
+from .errors import Ok, strip_password
 
 
 @dataclass
@@ -307,6 +307,144 @@ def _check_temp_dir_writable() -> Check:
         )
 
 
+def _trusted_location_registry():
+    """Build the registry port the trusted-location checks read (patched in tests)."""
+    from .backends.office_registry import WinRegistry
+
+    return WinRegistry()
+
+
+def _trusted_locations_unavailable() -> str | None:
+    """Why trusted-location reporting cannot run here, or None on Windows."""
+    if sys.platform != "win32":
+        return "Trusted Locations are only available on Windows with Microsoft Access"
+    return None
+
+
+def _read_failure_message(exc: Exception) -> str:
+    """Doctor wording for a registry read that failed unexpectedly."""
+    return f"could not read the registry ({strip_password(str(exc))})"
+
+
+def _check_trusted_locations() -> Check:
+    """Check: Access Trusted Locations (S7) — Office version, count, policy warning.
+
+    Advisory only: it reports, never raises, and always passes, so a machine
+    without Access (or without any trusted location) does not fail `doctor`.
+    """
+    reason = _trusted_locations_unavailable()
+    if reason:
+        return Check(
+            name="trusted_locations",
+            passed=True,
+            message=f"Trusted Locations not applicable: {reason}",
+            details={},
+        )
+
+    try:
+        from .application.trusted_locations import list_locations
+
+        result = list_locations(_trusted_location_registry())
+        data = result.data if isinstance(result, Ok) else None
+    except Exception as exc:  # noqa: BLE001 - doctor must never raise
+        error = strip_password(str(exc))
+        return Check(
+            name="trusted_locations",
+            passed=True,
+            message=f"Trusted Locations not applicable: {_read_failure_message(exc)}",
+            details={"error": error},
+        )
+
+    if not isinstance(data, dict):
+        return Check(
+            name="trusted_locations",
+            passed=True,
+            message="Trusted Locations not applicable: Microsoft Access settings were not found",
+            details={"error": getattr(result, "message", "")},
+        )
+
+    count = len(data["locations"])
+    noun = "trusted location" if count == 1 else "trusted locations"
+    message = f"Office {data['office_version']}: {count} {noun}"
+    if data["user_locations_disabled"]:
+        message = (
+            "WARNING: policy disables user Trusted Locations (AllLocationsDisabled); "
+            f"{message}"
+        )
+    return Check(
+        name="trusted_locations",
+        passed=True,
+        message=message,
+        details={
+            "office_version": data["office_version"],
+            "locations": count,
+            "allow_network_locations": data["allow_network_locations"],
+            "user_locations_disabled": data["user_locations_disabled"],
+        },
+    )
+
+
+def check_trusted_location(path: str) -> Check:
+    """Check: is the folder holding *path* an Access Trusted Location (S7)?
+
+    Advisory only, and never raises: the answer lives in ``details["is_trusted"]``
+    so a diagnostic caller can report it without changing an exit code.
+    """
+    reason = _trusted_locations_unavailable()
+    if reason:
+        return Check(
+            name="trusted_location",
+            passed=True,
+            message=f"Trusted Location not applicable: {reason}",
+            details={"path": path},
+        )
+
+    try:
+        from .application.trusted_locations import check_path
+
+        result = check_path(_trusted_location_registry(), path)
+        data = result.data if isinstance(result, Ok) else None
+    except Exception as exc:  # noqa: BLE001 - doctor must never raise
+        error = strip_password(str(exc))
+        return Check(
+            name="trusted_location",
+            passed=True,
+            message=f"Trusted Location not applicable: {_read_failure_message(exc)}",
+            details={"path": path, "error": error},
+        )
+
+    if not isinstance(data, dict):
+        return Check(
+            name="trusted_location",
+            passed=True,
+            message="Trusted Location not applicable: Microsoft Access settings were not found",
+            details={"path": path, "error": getattr(result, "message", "")},
+        )
+
+    match = data["match"]
+    if data["is_trusted"] and isinstance(match, dict):
+        message = (
+            f"Database folder {data['path']!r} is a Trusted Location "
+            f"({match['hive']} {match['key']})"
+        )
+    else:
+        message = (
+            f"Database folder {data['path']!r} is not a Trusted Location: "
+            "startup VBA and macros will not run without a prompt"
+        )
+    return Check(
+        name="trusted_location",
+        passed=True,
+        message=message,
+        details={
+            "path": data["path"],
+            "is_trusted": data["is_trusted"],
+            "match": match,
+            "user_locations_disabled": data["user_locations_disabled"],
+        },
+    )
+
+
 def run_checks(deep: bool = False) -> list[Check]:
     """Run all doctor checks."""
     from .credentials import _local_credentials_path, synced_store_warning
@@ -318,6 +456,7 @@ def run_checks(deep: bool = False) -> list[Check]:
         _check_ace_provider(),
         _check_dao_engine(),
         _check_odbc_driver(),
+        _check_trusted_locations(),
     ]
     local_store = _local_credentials_path(Path.cwd())
     if local_store.exists():

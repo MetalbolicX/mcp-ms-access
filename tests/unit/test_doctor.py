@@ -470,7 +470,7 @@ def _fake_check(name: str, passed: bool) -> Check:
 
 
 class TestRunChecksAggregation:
-    def test_shallow_runs_six_checks_all_pass(self, monkeypatch: pytest.MonkeyPatch):
+    def test_shallow_runs_declared_checks_all_pass(self, monkeypatch: pytest.MonkeyPatch):
         # (attribute name, Check name) — the packages probe lives in
         # _check_package_versions but reports name="packages".
         checks = [
@@ -483,12 +483,17 @@ class TestRunChecksAggregation:
         ]
         for attr, name in checks:
             monkeypatch.setattr(doctor, attr, lambda name=name: _fake_check(name, True))
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
 
         result = run_checks(deep=False)
 
-        assert len(result) in (6, 7)
+        # 7 structural checks plus the conditional credentials warning.
+        assert len(result) in (7, 8)
         assert all(c.passed for c in result)
         assert [c.name for c in result][:6] == [n for _, n in checks]
+        assert [c.name for c in result][6] == "trusted_locations"
 
     def test_one_failure_is_preserved_in_order(self, monkeypatch: pytest.MonkeyPatch):
         checks = [
@@ -503,11 +508,14 @@ class TestRunChecksAggregation:
             monkeypatch.setattr(
                 doctor, attr, lambda name=name, passed=passed: _fake_check(name, passed)
             )
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
 
         result = run_checks(deep=False)
 
         assert [c.name for c in result][:6] == [n for _, n, _ in checks]
-        assert [c.passed for c in result] == [p for _, _, p in checks]
+        assert [c.passed for c in result][:6] == [p for _, _, p in checks]
 
     def test_deep_adds_two_checks(self, monkeypatch: pytest.MonkeyPatch):
         checks = [
@@ -520,12 +528,15 @@ class TestRunChecksAggregation:
         ]
         for attr, name in checks:
             monkeypatch.setattr(doctor, attr, lambda name=name: _fake_check(name, True))
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
         monkeypatch.setattr(doctor, "_check_deep_access", lambda: _fake_check("deep_access", True))
         monkeypatch.setattr(doctor, "_check_temp_dir_writable", lambda: _fake_check("temp_dir", True))
 
         result = run_checks(deep=True)
 
-        assert len(result) in (8, 9)
+        assert len(result) in (9, 10)
         assert [c.name for c in result][-2:] == ["deep_access", "temp_dir"]
 
     def test_doctor_main_exit_codes(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
@@ -535,6 +546,9 @@ class TestRunChecksAggregation:
         monkeypatch.setattr(doctor, "_check_ace_provider", lambda: _fake_check("ace_provider", False))
         monkeypatch.setattr(doctor, "_check_dao_engine", lambda: _fake_check("dao_engine", True))
         monkeypatch.setattr(doctor, "_check_odbc_driver", lambda: _fake_check("odbc_driver", True))
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
 
         code = doctor.doctor_main(deep=False, json_output=False)
 
@@ -550,13 +564,16 @@ class TestRunChecksAggregation:
         monkeypatch.setattr(doctor, "_check_ace_provider", lambda: _fake_check("ace_provider", True))
         monkeypatch.setattr(doctor, "_check_dao_engine", lambda: _fake_check("dao_engine", True))
         monkeypatch.setattr(doctor, "_check_odbc_driver", lambda: _fake_check("odbc_driver", True))
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
 
         code = doctor.doctor_main(deep=False, json_output=True)
 
         assert code == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["passed"] is True
-        assert len(payload["checks"]) == 6
+        assert len(payload["checks"]) == 7
         assert payload["checks"][0]["name"] == "platform"
 
 
@@ -587,6 +604,13 @@ class TestCheckShape:
 
 class TestFormatSupportMatrix:
     """Format matrix derived from probe outcomes."""
+
+    @pytest.fixture(autouse=True)
+    def _no_registry_read(self, monkeypatch: pytest.MonkeyPatch):
+        """Keep these aggregation tests hermetic: no real registry read."""
+        monkeypatch.setattr(
+            doctor, "_check_trusted_locations", lambda: _fake_check("trusted_locations", True)
+        )
 
     def test_all_formats_ok(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
         monkeypatch.setattr(doctor, "_is_windows_x64", lambda: _fake_check("platform", True))
@@ -674,3 +698,163 @@ class TestFormatSupportMatrix:
         # Non-Windows path doesn't exist in current implementation
         # but if it did, it should handle gracefully
         assert result.name == "odbc_driver"
+
+
+# ---------------------------------------------------------------------------
+# Trusted Locations (S7)
+# ---------------------------------------------------------------------------
+
+OFFICE = "Software\\Microsoft\\Office"
+TL = "Software\\Microsoft\\Office\\16.0\\Access\\Security\\Trusted Locations"
+POLICY_TL = "Software\\Policies\\Microsoft\\Office\\16.0\\Access\\Security\\Trusted Locations"
+
+
+def _fake_trusted_registry():
+    """Office 16.0, one HKCU location, policy untouched."""
+    from tests.helpers.fake_registry import FakeRegistry
+
+    reg = FakeRegistry()
+    reg.add_key("HKCU", f"{OFFICE}\\16.0\\Access")
+    reg.add_key("HKCU", TL)
+    reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "C:\\Work\\App\\", "Description": "mine"})
+    return reg
+
+
+class TestTrustedLocationsCheck:
+    """S7: doctor reports a trusted_locations check that never raises."""
+
+    def test_reports_office_version_and_location_count(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(doctor, "_trusted_location_registry", _fake_trusted_registry)
+
+        check = doctor._check_trusted_locations()
+
+        assert check.name == "trusted_locations"
+        assert check.passed is True
+        assert "16.0" in check.message
+        assert "1 trusted location" in check.message
+        assert check.details["office_version"] == "16.0"
+        assert check.details["locations"] == 1
+
+    def test_policy_disabling_user_locations_warns(self, monkeypatch: pytest.MonkeyPatch):
+        def registry():
+            reg = _fake_trusted_registry()
+            reg.add_key("HKCU", POLICY_TL, {"AllLocationsDisabled": 1})
+            return reg
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", registry)
+
+        check = doctor._check_trusted_locations()
+
+        assert check.passed is True
+        assert check.message.startswith("WARNING:")
+        assert "AllLocationsDisabled" in check.message
+        assert check.details["user_locations_disabled"] is True
+
+    def test_not_applicable_without_access(self, monkeypatch: pytest.MonkeyPatch):
+        from tests.helpers.fake_registry import FakeRegistry
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", FakeRegistry)
+
+        check = doctor._check_trusted_locations()
+
+        assert check.passed is True
+        assert "not applicable" in check.message.lower()
+
+    def test_not_applicable_off_windows(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+
+        check = doctor._check_trusted_locations()
+
+        assert check.passed is True
+        assert "not applicable" in check.message.lower()
+
+    def test_registry_failure_is_reported_not_raised(self, monkeypatch: pytest.MonkeyPatch):
+        def explode():
+            raise OSError("registry unavailable")
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", explode)
+
+        check = doctor._check_trusted_locations()
+
+        assert check.name == "trusted_locations"
+        assert check.passed is True
+        assert "registry unavailable" in check.message
+
+    def test_run_checks_includes_trusted_locations(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(doctor, "_trusted_location_registry", _fake_trusted_registry)
+
+        names = [check.name for check in run_checks(deep=False)]
+
+        assert "trusted_locations" in names
+
+
+def _database(tmp_path: Path) -> str:
+    database = tmp_path / "henselmans.accdb"
+    database.write_bytes(b"fake database")
+    return str(database)
+
+
+class TestDatabaseFolderTrust:
+    """S7: diagnose with a database path reports whether its folder is trusted."""
+
+    def test_trusted_folder_is_reported(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        from tests.helpers.fake_registry import FakeRegistry
+
+        database = _database(tmp_path)
+        folder = str(tmp_path)
+
+        def registry():
+            reg = FakeRegistry()
+            reg.add_key("HKCU", f"{OFFICE}\\16.0\\Access")
+            reg.add_key("HKCU", TL)
+            reg.add_key("HKCU", f"{TL}\\Location0", {"Path": folder + "\\", "Description": "mine"})
+            return reg
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", registry)
+
+        check = doctor.check_trusted_location(database)
+
+        assert check.name == "trusted_location"
+        assert check.passed is True
+        assert "is a Trusted Location" in check.message
+        assert check.details["is_trusted"] is True
+
+    def test_untrusted_folder_is_reported(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        monkeypatch.setattr(doctor, "_trusted_location_registry", _fake_trusted_registry)
+
+        check = doctor.check_trusted_location(_database(tmp_path))
+
+        assert check.name == "trusted_location"
+        assert check.passed is True
+        assert "not a Trusted Location" in check.message
+        assert check.details["is_trusted"] is False
+
+    def test_not_applicable_without_access(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        from tests.helpers.fake_registry import FakeRegistry
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", FakeRegistry)
+
+        check = doctor.check_trusted_location(_database(tmp_path))
+
+        assert check.passed is True
+        assert "not applicable" in check.message.lower()
+
+    def test_not_applicable_off_windows(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+
+        check = doctor.check_trusted_location(_database(tmp_path))
+
+        assert check.passed is True
+        assert "not applicable" in check.message.lower()
+
+    def test_registry_failure_is_reported_not_raised(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        def explode():
+            raise OSError("registry unavailable")
+
+        monkeypatch.setattr(doctor, "_trusted_location_registry", explode)
+
+        check = doctor.check_trusted_location(_database(tmp_path))
+
+        assert check.name == "trusted_location"
+        assert check.passed is True
+        assert "registry unavailable" in check.message
