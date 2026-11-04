@@ -25,6 +25,12 @@ from .opencode_config import Err, Ok, Result, entry_from, load, write_atomic
 SERVER_NAME = "ms-access"
 CLI_TIMEOUT_SECONDS = 120
 
+#: Environment variable the server reads to allow database access outside its CWD.
+ALLOWED_DIRS_ENV = "ACCESS_MCP_ALLOWED_DIRS"
+
+#: Pi built-ins this server needs enabled in the project that registers it.
+PI_BUILTINS = ("mcp", "codemode")
+
 
 def server_argv(exe_path: Path, profile: str, *, module_mode: bool) -> tuple[str, list[str]]:
     """Split the launch argv shared with opencode into (command, args)."""
@@ -65,6 +71,63 @@ def pi_target(global_scope: bool, cwd: Path) -> Path:
     if agent_dir:
         return Path(agent_dir).expanduser() / "mcp.json"
     return Path.home() / ".pi" / "agent" / "mcp.json"
+
+
+def pi_settings_target(cwd: Path) -> Path:
+    """Pi reads project settings from .pi/settings.json in the project directory."""
+    return cwd / ".pi" / "settings.json"
+
+
+def _pi_extensions(extensions: list) -> list:
+    """Drop the negative built-in overrides, then append the missing positive ones."""
+    disabled = {f"-builtin:{name}" for name in PI_BUILTINS}
+    enabled = [f"+builtin:{name}" for name in PI_BUILTINS]
+    kept = [item for item in extensions if item not in disabled]
+    return kept + [item for item in enabled if item not in kept]
+
+
+def enable_pi_builtins(target: Path) -> Result:
+    """Ensure the project settings enable the Pi built-ins in PI_BUILTINS.
+
+    A ``-builtin:<name>`` entry in project settings overrides the user setting,
+    so a project whose global config disables MCP needs the ``+`` entries here.
+    Other keys and entries are preserved; an already-enabled file is not
+    written, and a malformed one is a read error naming it.
+    """
+    existed = target.exists()
+    try:
+        config = load(target)
+    except json.JSONDecodeError as exc:
+        return Err(message=f"{target} is not valid JSON: {exc.msg} at line {exc.lineno} col {exc.colno}")
+    except OSError as exc:
+        return _read_error(target, exc)
+    if not isinstance(config, dict):
+        return Err(message=f"{target.name} has no usable settings object")
+    extensions = config.get("extensions", [])
+    if not isinstance(extensions, list):
+        return Err(message=f"{target.name} has no usable extensions list")
+
+    new_extensions = _pi_extensions(extensions)
+    if new_extensions == extensions:
+        return Ok(message="unchanged")
+    new_config = {**config, "extensions": new_extensions}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(target, new_config, backup=existed)
+    return Ok(message="enabled")
+
+
+def env_blocks_restore(existing: object) -> bool:
+    """Whether a previous entry's env must not be passed back on a command line.
+
+    ALLOWED_DIRS_ENV holds folder paths, not secrets, so an entry whose env holds
+    only that key is safe to re-add (S6 of per-project-configure).
+    """
+    if not isinstance(existing, dict):
+        return False
+    env = existing.get("env")
+    if not isinstance(env, dict):
+        return bool(env)
+    return any(key != ALLOWED_DIRS_ENV for key in env)
 
 
 # =============================================================================

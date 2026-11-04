@@ -102,13 +102,28 @@ other core tools open per-call sessions closed by decorator
 `build_parser` (`cli.py:1826-1860`) registers 22 command families. Global
 flags: `--db --backend --json --yes --allow-write` (`cli.py:40-46`).
 
+Every `configure` target accepts repeatable `--allow-dir <folder>`. Folders are
+resolved to absolute paths and stored as the single `ACCESS_MCP_ALLOWED_DIRS`
+value (`;`-joined) in the harness's own shape: `env` for Pi and Claude Code JSON
+entries, `environment` for the opencode entry, `--env
+ACCESS_MCP_ALLOWED_DIRS=<value>` for `codex mcp add`. This is the only way the
+registration satisfies the path guard: the server opens no database until the
+variable is set (`safety.allowed_dirs_from_env()` returns `[]`). Without the flag
+no `env`/`environment` key is written, so entries registered before the option
+existed keep matching. A folder that does not exist exits 1 naming it, with no
+write and no harness CLI call. The requested folders join the conflict rule:
+differing ones are refused (exit 1) unless `--force`, identical ones are a no-op.
+`configure pi` in project scope also writes `+builtin:mcp` and `+builtin:codemode`
+into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
+`-builtin:<name>` entry there overrides the user's Pi settings.
+
 | Command | Purpose |
 |---|---|
 | `doctor` | Diagnostics (`--json/--deep`) |
-| `configure opencode` | Register/remove opencode client config |
-| `configure pi` | Register/remove Pi `mcp.json` entry |
-| `configure claude` | Register/remove Claude Code entry (project `.mcp.json`; user/local via `claude` CLI) |
-| `configure codex` | Register/remove Codex entry (user config only, via `codex mcp add`/`remove`) |
+| `configure opencode` | Register/remove opencode client config (`--allow-dir` → entry `environment`) |
+| `configure pi` | Register/remove Pi `mcp.json` entry (`--allow-dir` → entry `env`; project scope enables `.pi/settings.json` built-ins) |
+| `configure claude` | Register/remove Claude Code entry (project `.mcp.json`; user/local via `claude` CLI; `--allow-dir` → entry `env`) |
+| `configure codex` | Register/remove Codex entry (user config only, via `codex mcp add`/`remove`; `--allow-dir` → `--env ACCESS_MCP_ALLOWED_DIRS=<value>`) |
 | `credentials` | set/list/remove db passwords; profile set/list/remove connection refs |
 | `db` | open/close/list/active connections |
 | `tables` `schema` `indexes` `relationships` `stats` `props` | Introspection |

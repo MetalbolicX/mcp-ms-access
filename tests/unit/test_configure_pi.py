@@ -199,6 +199,138 @@ class TestConfigurePiRemove:
         assert not (env["project"] / ".pi").exists()
 
 
+class TestConfigurePiAllowDirs:
+    """S1-S4: --allow-dir becomes the env mapping the server reads, in Pi's own format."""
+
+    def test_dot_is_written_as_the_absolute_folder(self, env):
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        entry = json.loads((env["project"] / ".pi" / "mcp.json").read_text())["mcpServers"]["ms-access"]
+        assert entry == {
+            **_expected_entry(env["exe"]),
+            "env": {"ACCESS_MCP_ALLOWED_DIRS": str(env["project"].resolve())},
+        }
+
+    def test_two_folders_are_semicolon_joined(self, env):
+        first = env["project"] / "data"
+        second = env["project"] / "backups"
+        first.mkdir()
+        second.mkdir()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", "data", "--allow-dir", "backups") == 0
+        entry = json.loads((env["project"] / ".pi" / "mcp.json").read_text())["mcpServers"]["ms-access"]
+        assert entry["env"] == {"ACCESS_MCP_ALLOWED_DIRS": f"{first.resolve()};{second.resolve()}"}
+
+    def test_missing_folder_exits_1_and_writes_nothing(self, env, capsys):
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", "nope") == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "nope" in err
+        assert not (env["project"] / ".pi").exists()
+
+    def test_without_flag_the_entry_has_no_env_key(self, env):
+        assert _run("--exe-path", str(env["exe"])) == 0
+        entry = json.loads((env["project"] / ".pi" / "mcp.json").read_text())["mcpServers"]["ms-access"]
+        assert "env" not in entry
+
+    def test_differing_folders_conflict_then_force_replaces(self, env, capsys):
+        target = env["project"] / ".pi" / "mcp.json"
+        target.parent.mkdir()
+        seeded = {
+            "command": str(env["exe"].resolve()),
+            "args": ["mcp", "--profile", "core"],
+            "env": {"ACCESS_MCP_ALLOWED_DIRS": "C:/elsewhere"},
+        }
+        target.write_text(json.dumps({"mcpServers": {"ms-access": seeded}}))
+        before = target.read_bytes()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 1
+        assert target.read_bytes() == before
+        assert "conflict" in capsys.readouterr().err
+
+        assert _run("--force", "--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        entry = json.loads(target.read_text())["mcpServers"]["ms-access"]
+        assert entry["env"] == {"ACCESS_MCP_ALLOWED_DIRS": str(env["project"].resolve())}
+
+    def test_same_folders_are_a_noop(self, env, capsys):
+        folder = str(env["project"].resolve())
+        target = env["project"] / ".pi" / "mcp.json"
+        target.parent.mkdir()
+        seeded = {
+            "command": str(env["exe"].resolve()),
+            "args": ["mcp", "--profile", "core"],
+            "env": {"ACCESS_MCP_ALLOWED_DIRS": folder},
+        }
+        target.write_text(json.dumps({"mcpServers": {"ms-access": seeded}}))
+        before = target.read_bytes()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        assert target.read_bytes() == before
+        assert list(target.parent.glob("*.bak-*")) == []
+        assert "already registered" in capsys.readouterr().err
+
+
+class TestConfigurePiProjectSettings:
+    """S5: project scope also enables the Pi built-ins the server needs."""
+
+    def _settings(self, env) -> Path:
+        return env["project"] / ".pi" / "settings.json"
+
+    def test_creates_settings_when_absent(self, env, capsys):
+        assert _run("--exe-path", str(env["exe"])) == 0
+        settings = self._settings(env)
+        assert json.loads(settings.read_text()) == {"extensions": ["+builtin:mcp", "+builtin:codemode"]}
+        assert list(settings.parent.glob("settings.json.bak-*")) == []
+        assert f"Enabled Pi built-in MCP for this project in {settings}" in capsys.readouterr().err
+
+    def test_removes_negative_entries_and_appends_missing_ones(self, env):
+        settings = self._settings(env)
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"theme": "x", "extensions": ["-builtin:mcp", "foo"]}))
+        assert _run("--exe-path", str(env["exe"])) == 0
+        assert json.loads(settings.read_text()) == {
+            "theme": "x",
+            "extensions": ["foo", "+builtin:mcp", "+builtin:codemode"],
+        }
+        backups = list(settings.parent.glob("settings.json.bak-*"))
+        assert len(backups) == 1
+        assert json.loads(backups[0].read_text()) == {"theme": "x", "extensions": ["-builtin:mcp", "foo"]}
+
+    def test_already_enabled_writes_nothing(self, env, capsys):
+        settings = self._settings(env)
+        settings.parent.mkdir()
+        original = {"extensions": ["+builtin:mcp", "+builtin:codemode"]}
+        settings.write_text(json.dumps(original))
+        before = settings.read_bytes()
+        assert _run("--exe-path", str(env["exe"])) == 0
+        assert settings.read_bytes() == before
+        assert list(settings.parent.glob("settings.json.bak-*")) == []
+        assert "Enabled Pi built-in MCP" not in capsys.readouterr().err
+
+    def test_malformed_settings_exits_1_and_writes_nothing(self, env, capsys):
+        settings = self._settings(env)
+        settings.parent.mkdir()
+        settings.write_text("{not json")
+        assert _run("--exe-path", str(env["exe"])) == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "settings.json" in err
+        assert settings.read_text() == "{not json"
+        assert not (env["project"] / ".pi" / "mcp.json").exists()
+        assert list(settings.parent.glob("*.bak-*")) == []
+
+    def test_global_scope_leaves_project_settings_untouched(self, env):
+        assert _run("--global", "--exe-path", str(env["exe"])) == 0
+        assert not (env["project"] / ".pi").exists()
+
+    def test_remove_leaves_settings_unchanged(self, env):
+        settings = self._settings(env)
+        settings.parent.mkdir()
+        original = {"extensions": ["-builtin:mcp", "foo"]}
+        settings.write_text(json.dumps(original))
+        before = settings.read_bytes()
+        (settings.parent / "mcp.json").write_text(json.dumps({"mcpServers": {"ms-access": {"command": "a"}}}))
+        assert _run("--remove") == 0
+        assert settings.read_bytes() == before
+        assert list(settings.parent.glob("settings.json.bak-*")) == []
+
+
 class TestConfigureOpencodeUnchanged:
     """S6: the opencode target still writes its own shape."""
 

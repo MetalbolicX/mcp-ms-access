@@ -319,3 +319,76 @@ class TestClaudeLocalProjectKeyCase:
         assert _run("--local", "--exe-path", str(env["exe"])) == 0
         assert len(env["runner"].calls) == 1
         assert "Registered ms-access in Claude Code local scope" in capsys.readouterr().err
+
+
+class TestClaudeAllowDirs:
+    """S1-S4: --allow-dir becomes the env mapping the server reads, in Claude's own format."""
+
+    def test_project_scope_writes_env(self, env):
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        target = env["project"] / ".mcp.json"
+        assert json.loads(target.read_text())["mcpServers"]["ms-access"] == {
+            **_entry(env["exe"]),
+            "env": {"ACCESS_MCP_ALLOWED_DIRS": str(env["project"].resolve())},
+        }
+
+    def test_user_scope_add_json_carries_env(self, env):
+        assert _run("--global", "--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        [call] = env["runner"].calls
+        assert json.loads(call[6])["env"] == {"ACCESS_MCP_ALLOWED_DIRS": str(env["project"].resolve())}
+
+    def test_two_folders_are_semicolon_joined(self, env):
+        first = env["project"] / "data"
+        second = env["project"] / "backups"
+        first.mkdir()
+        second.mkdir()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", "data", "--allow-dir", "backups") == 0
+        entry = json.loads((env["project"] / ".mcp.json").read_text())["mcpServers"]["ms-access"]
+        assert entry["env"] == {"ACCESS_MCP_ALLOWED_DIRS": f"{first.resolve()};{second.resolve()}"}
+
+    def test_missing_folder_exits_1_without_cli_call(self, env, capsys):
+        assert _run("--global", "--exe-path", str(env["exe"]), "--allow-dir", "nope") == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "nope" in err
+        assert env["runner"].calls == []
+
+    def test_without_flag_the_entry_has_no_env_key(self, env):
+        assert _run("--exe-path", str(env["exe"])) == 0
+        entry = json.loads((env["project"] / ".mcp.json").read_text())["mcpServers"]["ms-access"]
+        assert "env" not in entry
+
+    def test_differing_folders_conflict_then_force_replaces(self, env, capsys):
+        target = env["project"] / ".mcp.json"
+        seeded = {**_entry(env["exe"]), "env": {"ACCESS_MCP_ALLOWED_DIRS": "C:/elsewhere"}}
+        target.write_text(json.dumps({"mcpServers": {"ms-access": seeded}}))
+        before = target.read_bytes()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 1
+        assert target.read_bytes() == before
+        assert "conflict" in capsys.readouterr().err
+
+        assert _run("--force", "--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        entry = json.loads(target.read_text())["mcpServers"]["ms-access"]
+        assert entry["env"] == {"ACCESS_MCP_ALLOWED_DIRS": str(env["project"].resolve())}
+
+
+class TestClaudeForceRestoreWithAllowedDirsEnv:
+    """S6: only env keys other than ACCESS_MCP_ALLOWED_DIRS block the restore."""
+
+    def test_entry_holding_only_allowed_dirs_is_restored(self, env, capsys):
+        previous = {
+            "type": "stdio",
+            "command": "old.exe",
+            "args": ["mcp"],
+            "env": {"ACCESS_MCP_ALLOWED_DIRS": "C:/data"},
+        }
+        _seed_state(env, {"mcpServers": {"ms-access": previous}})
+        env["runner"].script = [0, 1, 0]
+        assert _run("--global", "--force", "--exe-path", str(env["exe"])) == 1
+        calls = env["runner"].calls
+        assert len(calls) == 3, f"the previous entry must be restored, got: {calls}"
+        assert calls[0] == [CLAUDE, "mcp", "remove", "-s", "user", "ms-access"]
+        assert json.loads(calls[2][6]) == previous
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "the previous ms-access entry was restored" in err

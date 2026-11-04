@@ -26,24 +26,56 @@ Full 13-gate qualification (requires local MS Access): `uv run python scripts/st
 | Claude Code | `configure claude` | `./.mcp.json` (project scope) | `--global`: user scope; `--local`: local scope, both via `claude mcp add-json` |
 | Codex | `configure codex` | user config only: `~/.codex/config.toml` (`$CODEX_HOME`) via `codex mcp add` | n/a |
 
-Every target accepts `--remove`, `--force`, `--profile <name>`, and
-`--exe-path <path>` or `--python-mode`. Re-running with the same entry changes
-nothing; a different existing `ms-access` entry (including one that is not an
-object) is refused (exit 1) unless you pass `--force`. Files are backed up as
-`<file>.bak-<timestamp>` before they are replaced, and an unreadable config file
-or a harness CLI that cannot be launched (or times out) exits 1 with one
-`Error:` line naming the file or command. A missing `ms-access-mcp` executable
-exits 3. Pi reads the project file only after you trust the project; run
-`pi mcp list` to check the connection. Claude Code's user and local scopes live
-in `~/.claude.json`, which Claude Code rewrites while it runs, so those scopes
-are changed only through the `claude` CLI (exit 3 if it is not on PATH);
-`--force` removes the old entry before adding and restores it if the add fails;
-an old entry holding `env` variables is never passed back on a command line.
-Check with `claude mcp list`. Codex is changed only through its own CLI
+Every target accepts `--remove`, `--force`, `--profile <name>`, repeatable
+`--allow-dir <folder>`, and `--exe-path <path>` or `--python-mode`. Re-running
+with the same entry changes nothing; a different existing `ms-access` entry
+(including one that is not an object) is refused (exit 1) unless you pass
+`--force`. Files are backed up as `<file>.bak-<timestamp>` before they are
+replaced, and an unreadable config file or a harness CLI that cannot be launched
+(or times out) exits 1 with one `Error:` line naming the file or command. A
+missing `ms-access-mcp` executable exits 3. Pi reads the project file only after
+you trust the project; run `pi mcp list` to check the connection. Claude Code's
+user and local scopes live in `~/.claude.json`, which Claude Code rewrites while
+it runs, so those scopes are changed only through the `claude` CLI (exit 3 if it
+is not on PATH); `--force` removes the old entry before adding and restores it if
+the add fails; an old entry whose `env` holds anything other than
+`ACCESS_MCP_ALLOWED_DIRS` is never passed back on a command line. Check with
+`claude mcp list`. Codex is changed only through its own CLI
 (`codex mcp add` / `codex mcp remove`): `~/.codex/config.toml`
 (`$CODEX_HOME/config.toml`) is read only to detect conflicts, and `codex mcp add`
 replaces an existing entry in place, so `--force` never removes first. Check the
 result with `codex mcp list`.
+
+### Allowed folders per project
+
+The server opens **no database until `ACCESS_MCP_ALLOWED_DIRS` is set**: the path
+guard rejects every path when the variable is empty. `--allow-dir <folder>`
+(repeatable) is how a registration sets it. Each folder is resolved to an
+absolute path and written as one `;`-separated value in the harness's own
+format — `environment` for opencode, `env` for the Pi and Claude Code JSON
+entries, `--env ACCESS_MCP_ALLOWED_DIRS=<value>` for `codex mcp add`. Without the
+flag the entry is written exactly as before (no `env`/`environment` key), so
+earlier registrations keep matching. A folder that does not exist exits 1 with
+an `Error:` naming it, and nothing is written; a registered entry whose allowed
+folders differ from the requested ones is a conflict (exit 1) unless `--force`.
+
+```powershell
+ms-access-mcp configure pi --profile full --allow-dir .
+```
+
+That registers the server for this project with the project folder as its
+allowed folder. Pi only loads a project's MCP configuration after you trust the
+project, so approve the folder when Pi asks.
+
+In project scope (no `--global`, not `--remove`) `configure pi` also enables the
+Pi built-ins the server needs in `./.pi/settings.json`: it removes any
+`-builtin:mcp` / `-builtin:codemode` entries from that project list, appends the
+missing `+builtin:mcp` / `+builtin:codemode`, keeps every other key and entry,
+backs the file up and replaces it atomically, and creates it when absent. An
+already-enabled file is not written, and a malformed settings file exits 1
+naming it without writing `.pi/mcp.json` either. That is what makes a project
+work when your user-level Pi settings disable MCP; `--global` and `--remove`
+never touch the project settings.
 
 ## Documentation
 

@@ -76,6 +76,7 @@ class McpEntry:
     enabled: bool = True
     timeout: int = 30000
     type: str = "local"
+    environment: dict[str, str] | None = None
 
 
 # =============================================================================
@@ -115,16 +116,21 @@ def merge_entry(config: dict, key: str, entry: McpEntry) -> dict:
 def _entry_asdict(entry: McpEntry) -> dict:
     """Serialize McpEntry to dict, normalising command to list for JSON.
 
-    Emits only the oracle shape: {type, command, enabled, timeout}.
+    Emits only the oracle shape: {type, command, enabled, timeout}, plus
+    ``environment`` when the entry carries one (a registration without
+    --allow-dir keeps writing the same shape it always did).
     The profile field is excluded because it is already embedded in the
     command array via --profile flag.
     """
-    return {
+    data: dict[str, object] = {
         "type": entry.type,
         "command": list(entry.command),
         "enabled": entry.enabled,
         "timeout": entry.timeout,
     }
+    if entry.environment:
+        data["environment"] = dict(entry.environment)
+    return data
 
 
 def _deep_copy(obj: dict) -> dict:
@@ -145,7 +151,11 @@ def _normalise(value):
 
 
 def entry_from(
-    exe_path: Path, profile: str = "core", *, module_mode: bool = False
+    exe_path: Path,
+    profile: str = "core",
+    *,
+    module_mode: bool = False,
+    environment: dict[str, str] | None = None,
 ) -> McpEntry:
     """Build an McpEntry from the tool executable path and profile.
 
@@ -156,6 +166,8 @@ def entry_from(
             "--profile", profile]`` to support portable embeddable distributions.
             If False (default), use ``[exe_path, "mcp", "--profile", profile]``
             which is the traditional uv-install exe-only argv.
+        environment: Optional environment for the server process, emitted as the
+            entry's ``environment`` object (None keeps the entry unchanged).
 
     """
     if module_mode:
@@ -167,6 +179,7 @@ def entry_from(
         profile=profile,
         enabled=True,
         timeout=30000,
+        environment=environment,
     )
 
 
@@ -277,12 +290,19 @@ def register(
     if "mcp" in existing and "ms-access" in existing.get("mcp", {}):
         existing_entry_dict = existing["mcp"]["ms-access"]
         new_entry_dict = _entry_asdict(entry)
+        requested_environment = new_entry_dict.get("environment")
         if (
             _normalise(existing_entry_dict.get("command"))
             != _normalise(new_entry_dict["command"])
             or existing_entry_dict.get("type") != new_entry_dict["type"]
             or existing_entry_dict.get("enabled") != new_entry_dict["enabled"]
             or existing_entry_dict.get("timeout") != new_entry_dict["timeout"]
+            or (
+                # Only a requested environment is compared, so an entry written
+                # without --allow-dir still matches the way it always did.
+                requested_environment is not None
+                and existing_entry_dict.get("environment") != requested_environment
+            )
         ):
             if not force:
                 return Err(

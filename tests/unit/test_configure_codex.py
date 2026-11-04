@@ -215,3 +215,71 @@ class TestCodexRemove:
         _seed_config(env, _toml_entry(env["exe"]))
         assert _run("--remove", "--exe-path", str(tmp_path / "nope.exe")) == 0
         assert env["runner"].calls == [_remove_argv()]
+
+
+def _toml_entry_with_env(exe: Path, value: str) -> str:
+    """The TOML that `codex mcp add ... --env ACCESS_MCP_ALLOWED_DIRS=<value> -- ...` produces."""
+    return (
+        "[mcp_servers.ms-access]\n"
+        f"command = {json.dumps(_command(exe))}\n"
+        f'args = {json.dumps(["mcp", "--profile", "core"])}\n'
+        f'env = {{ ACCESS_MCP_ALLOWED_DIRS = {json.dumps(value)} }}\n'
+    )
+
+
+class TestCodexAllowDirs:
+    """S1-S4: --allow-dir travels as --env and is compared through the TOML env table."""
+
+    def test_env_flag_is_inserted_before_the_separator(self, env):
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        assert env["runner"].calls == [
+            [
+                CODEX,
+                "mcp",
+                "add",
+                "ms-access",
+                "--env",
+                f"ACCESS_MCP_ALLOWED_DIRS={env['project'].resolve()}",
+                "--",
+                _command(env["exe"]),
+                "mcp",
+                "--profile",
+                "core",
+            ]
+        ]
+
+    def test_two_folders_are_semicolon_joined(self, env):
+        first = env["project"] / "data"
+        second = env["project"] / "backups"
+        first.mkdir()
+        second.mkdir()
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", "data", "--allow-dir", "backups") == 0
+        [call] = env["runner"].calls
+        assert call[5] == f"ACCESS_MCP_ALLOWED_DIRS={first.resolve()};{second.resolve()}"
+
+    def test_missing_folder_exits_1_without_cli_call(self, env, capsys):
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", "nope") == 1
+        err = capsys.readouterr().err
+        assert err.count("Error:") == 1
+        assert "nope" in err
+        assert env["runner"].calls == []
+
+    def test_without_flag_the_argv_is_unchanged(self, env):
+        assert _run("--exe-path", str(env["exe"])) == 0
+        assert env["runner"].calls == [_add_argv(env["exe"])]
+
+    def test_identical_env_entry_is_noop(self, env, capsys):
+        _seed_config(env, _toml_entry_with_env(env["exe"], str(env["project"].resolve())))
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        assert env["runner"].calls == []
+        assert "already registered" in capsys.readouterr().err
+
+    def test_differing_env_entry_conflicts_then_force_replaces(self, env, capsys):
+        _seed_config(env, _toml_entry_with_env(env["exe"], "C:/elsewhere"))
+        assert _run("--exe-path", str(env["exe"]), "--allow-dir", ".") == 1
+        assert env["runner"].calls == []
+        assert "conflict" in capsys.readouterr().err
+
+        assert _run("--force", "--exe-path", str(env["exe"]), "--allow-dir", ".") == 0
+        [call] = env["runner"].calls
+        assert call[4:6] == ["--env", f"ACCESS_MCP_ALLOWED_DIRS={env['project'].resolve()}"]
