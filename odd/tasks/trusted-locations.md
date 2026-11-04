@@ -46,8 +46,8 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 |---|---|---|---|
 | T1 | S1, S2 | inline, test-first | 905c759 |
 | T2 | S3, S4 | inline, test-first | bf01473 |
-| T3 | S5, S6 | worker (context backstop), test-first; own commit; independent verify (Risk item 2) | feat(trusted-locations): guarded add and remove services |
-| T4 | S7, S8, S9 | inline, test-first | |
+| T3 | S5, S6 | worker (context backstop), test-first; own commit; independent verify (Risk item 2) | 88716b7 |
+| T4 | S7, S8, S9 | worker (context backstop), test-first | 4c27f70 + feat(trusted-locations): CLI commands and docs |
 | T5 | S5, S6 live | opt-in Windows integration test (temp folder, HKCU restored) | |
 
 ## Log
@@ -59,3 +59,4 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 - L5 (user): "Start implementing"
 - L6 Source plan: Engram #10125 (henselmans/mcp-trusted-locations-plan). COM `AutomationSecurity=3` hang is out of scope (separate feature).
 - L7 T3 evidence: independent verify (gentle-ai-verify) S5 met at service level, S6 met, no blockers; ~40 adversarial probes (device prefixes, junctions, 8.3, env vars) wrote nothing. Applied its note 1 (TEMP/Downloads/profile bases resolved like the target) and its regression tests. S5's `--yes`/exit-2 CLI part lands in T4.
+- L8 T4 evidence: unit suite 2437 passed / 3 skipped, ruff clean, pyright 0 (with venv), tool budget PASS (core 21, maintenance 12, full 131). Live read-only run on this machine: `list` shows Office 16.0 with 2 HKCU entries; `check D:\JMS\henselmans\db` -> not trusted; `add` without `--yes` -> exit 2. Follow-up: the 3-line `WinRegistry` factory is duplicated in cli.py, doctor.py and mcp_tools/maintenance.py.

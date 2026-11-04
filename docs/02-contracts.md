@@ -24,7 +24,7 @@ with `ok()/err()` helpers.
 |---|---|---|
 | 0 | Ok; also bare `ms-access-mcp` prints help | `cli_format.py:23-42`; `cli.py:1954-1957` |
 | 1 | Err envelope; `mcp` with unknown profile; doctor failure | `server.py:149-157`; `doctor.py:425-435` |
-| 2 | Missing required arguments; credentials/profile set validation | `cli.py:58,94,1031,1018-1055,1134,1148` |
+| 2 | Missing required arguments; credentials/profile set validation; missing `--yes` for destructive or trust-changing commands (`compact-repair`, `dev-copy-deploy`, `recover`, `trusted-locations add|remove`) | `cli.py:58,94,1031,1018-1055,1134,1148` |
 
 ## Error hierarchy and scrubbing
 
@@ -134,7 +134,7 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
 | `links` | Linked tables listing |
 | `automation` | forms / reports / macros / vba |
 | `versioning` | export/import objects, compare, schema DDL |
-| `maintenance` | backup, dev-copy pipeline, compact-repair, diagnose, recover |
+| `maintenance` | backup, dev-copy pipeline, compact-repair, diagnose, recover, trusted-locations (list/check MCP + CLI; add/remove CLI only, `--yes` required) |
 | `mcp` | stdio server with `--profile` |
 
 ## MCP tool parameter conventions

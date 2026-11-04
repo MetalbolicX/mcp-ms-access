@@ -296,6 +296,7 @@ class TestCLISurface:
             "dev-copy-status",
             "diagnose",
             "recover",
+            "trusted-locations",
         ]
 
     def test_doctor_parser_flags(self) -> None:

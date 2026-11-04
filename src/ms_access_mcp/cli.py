@@ -821,6 +821,86 @@ def _cmd_maintenance_recover(args: argparse.Namespace, uc: MaintenanceUseCasesPr
 
 
 # =============================================================================
+# Maintenance: Trusted Locations (CLI-only writes)
+# =============================================================================
+
+
+def _trusted_location_registry():
+    """Build the registry the trusted-location commands use (patched in tests)."""
+    from .backends.office_registry import WinRegistry
+
+    return WinRegistry()
+
+
+def _trusted_locations_unavailable() -> str | None:
+    """Why trusted-location commands cannot run here, or None on Windows."""
+    if sys.platform != "win32":
+        return "Trusted Locations use the Windows registry and require Windows with Microsoft Access"
+    return None
+
+
+def _cmd_maintenance_trusted_locations_list(args: argparse.Namespace) -> int:
+    """Handle: maintenance trusted-locations list"""
+    reason = _trusted_locations_unavailable()
+    if reason:
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
+    from .application.trusted_locations import list_locations
+
+    result = list_locations(_trusted_location_registry())
+    return format_result(result, getattr(args, "json", False))
+
+
+def _cmd_maintenance_trusted_locations_check(args: argparse.Namespace) -> int:
+    """Handle: maintenance trusted-locations check"""
+    reason = _trusted_locations_unavailable()
+    if reason:
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
+    from .application.trusted_locations import check_path
+
+    result = check_path(_trusted_location_registry(), args.path)
+    return format_result(result, getattr(args, "json", False))
+
+
+def _cmd_maintenance_trusted_locations_add(args: argparse.Namespace) -> int:
+    """Handle: maintenance trusted-locations add (CLI only, --yes required)"""
+    if not getattr(args, "yes", False):
+        print("Error: --yes required for trusted-locations add", file=sys.stderr)
+        return 2
+    reason = _trusted_locations_unavailable()
+    if reason:
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
+    from .application.trusted_locations import add_location
+
+    result = add_location(
+        _trusted_location_registry(),
+        args.path,
+        allowed_dirs=cli_allowed_dirs(),
+        allow_subfolders=getattr(args, "allow_subfolders", False),
+    )
+    return format_result(result, getattr(args, "json", False))
+
+
+def _cmd_maintenance_trusted_locations_remove(args: argparse.Namespace) -> int:
+    """Handle: maintenance trusted-locations remove (CLI only, --yes required)"""
+    if not getattr(args, "yes", False):
+        print("Error: --yes required for trusted-locations remove", file=sys.stderr)
+        return 2
+    reason = _trusted_locations_unavailable()
+    if reason:
+        print(f"Error: {reason}", file=sys.stderr)
+        return 1
+    from .application.trusted_locations import remove_location
+
+    result = remove_location(
+        _trusted_location_registry(), args.path, force=getattr(args, "force", False)
+    )
+    return format_result(result, getattr(args, "json", False))
+
+
+# =============================================================================
 # Configure OpenCode Subcommand
 # =============================================================================
 
@@ -2077,8 +2157,18 @@ def _build_versioning_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def _build_maintenance_parser(sub: argparse._SubParsersAction) -> None:
-    """Add maintenance subcommand family (backup, dev-copy-status, dev-copy-create, dev-copy-deploy, compact-repair, diagnose, recover)."""
-    maintenance_parser = sub.add_parser("maintenance", help="Maintenance commands (backup, dev copy, compact/repair, diagnose, recover)")
+    """Add maintenance subcommands (backup, dev copy, compact/repair, diagnose, recover, trusted-locations)."""
+    maintenance_parser = sub.add_parser(
+        "maintenance",
+        help=(
+            "Maintenance commands (backup, dev copy, compact/repair, diagnose, recover, "
+            "trusted-locations)"
+        ),
+    )
+    maintenance_parser.description = (
+        "Maintenance commands: backup, dev copy, compact/repair, diagnose, recover, "
+        "and trusted-locations (list, check, add, remove)."
+    )
     maintenance_subparsers = maintenance_parser.add_subparsers(dest="maintenance_action")
     _add_global_flags(maintenance_parser)
 
@@ -2116,6 +2206,71 @@ def _build_maintenance_parser(sub: argparse._SubParsersAction) -> None:
     m_recover = maintenance_subparsers.add_parser("recover", help="Kill Access processes and attempt recovery (destructive)")
     m_recover.set_defaults(maintenance_action="recover", func=_with_maintenance(_cmd_maintenance_recover))
     _add_global_flags(m_recover)
+
+    m_trusted = maintenance_subparsers.add_parser(
+        "trusted-locations",
+        help="List, check, add and remove Access Trusted Locations (add/remove are CLI-only)",
+        description=(
+            "Access Trusted Locations. Trusting a folder lets any code in files there run "
+            "without a prompt, so add and remove exist only in this CLI (never over MCP)."
+        ),
+    )
+    m_trusted.set_defaults(maintenance_action="trusted-locations")
+    trusted_subparsers = m_trusted.add_subparsers(dest="trusted_locations_action")
+    _add_global_flags(m_trusted)
+
+    m_trusted_list = trusted_subparsers.add_parser(
+        "list", help="List every Trusted Location Access honours"
+    )
+    m_trusted_list.set_defaults(
+        maintenance_action="trusted-locations",
+        trusted_locations_action="list",
+        func=_cmd_maintenance_trusted_locations_list,
+    )
+    _add_global_flags(m_trusted_list)
+
+    m_trusted_check = trusted_subparsers.add_parser(
+        "check", help="Check whether a folder (or a file's folder) is a Trusted Location"
+    )
+    m_trusted_check.set_defaults(
+        maintenance_action="trusted-locations",
+        trusted_locations_action="check",
+        func=_cmd_maintenance_trusted_locations_check,
+    )
+    m_trusted_check.add_argument("path", type=str, help="Folder or file path to check")
+    _add_global_flags(m_trusted_check)
+
+    m_trusted_add = trusted_subparsers.add_parser(
+        "add", help="Trust this user's Access for a folder (CLI only, --yes required)"
+    )
+    m_trusted_add.set_defaults(
+        maintenance_action="trusted-locations",
+        trusted_locations_action="add",
+        func=_cmd_maintenance_trusted_locations_add,
+    )
+    m_trusted_add.add_argument("path", type=str, help="Absolute folder to trust")
+    m_trusted_add.add_argument(
+        "--allow-subfolders",
+        action="store_true",
+        help="Also trust every subfolder of the folder",
+    )
+    _add_global_flags(m_trusted_add)
+
+    m_trusted_remove = trusted_subparsers.add_parser(
+        "remove", help="Remove this user's Trusted Location for a folder (CLI only, --yes required)"
+    )
+    m_trusted_remove.set_defaults(
+        maintenance_action="trusted-locations",
+        trusted_locations_action="remove",
+        func=_cmd_maintenance_trusted_locations_remove,
+    )
+    m_trusted_remove.add_argument("path", type=str, help="Folder whose Trusted Location to remove")
+    m_trusted_remove.add_argument(
+        "--force",
+        action="store_true",
+        help="Remove an entry this server did not create",
+    )
+    _add_global_flags(m_trusted_remove)
 
 
 def _unwrap_cli_envelope(payload: Any) -> Any:
