@@ -2411,7 +2411,7 @@ def build_parser() -> argparse.ArgumentParser:
     New CLI commands should be added inside the owning family builder.
     """
     parser = argparse.ArgumentParser(prog="ms-access-mcp")
-    parser.add_argument("--version", action="version", version="ms-access-mcp 0.2.0")
+    parser.add_argument("--version", action="version", version="ms-access-mcp 0.3.0")
 
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 

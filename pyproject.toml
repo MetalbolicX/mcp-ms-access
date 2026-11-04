@@ -1,6 +1,6 @@
 [project]
 name = "ms-access-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local stdio MCP server and CLI for Microsoft Access (Windows x64)"
 readme = "README.md"
 authors = [{ name = "José Martínez Santana", email = "jose.martinez.santana@gmail.com" }]
