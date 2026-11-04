@@ -3,10 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import cast
 
-from tests.unit.conftest import FakeDispatcher
-
 from ms_access_mcp.backends.dao import DaoAdapter
 from ms_access_mcp.backends.dispatcher import ComDispatcher
+from tests.unit.conftest import FakeDispatcher
 
 
 class _Recordset:

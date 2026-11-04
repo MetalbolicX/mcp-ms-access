@@ -6,7 +6,6 @@ from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
-from tests.unit.conftest import FakeDispatcher as SharedFakeDispatcher
 
 from ms_access_mcp.backends.dao_sql import (
     _access_sql_type,
@@ -15,6 +14,7 @@ from ms_access_mcp.backends.dao_sql import (
     _sanitize_where_string,
     _strip_password,
 )
+from tests.unit.conftest import FakeDispatcher as SharedFakeDispatcher
 
 
 class TestFormatDaoValue:

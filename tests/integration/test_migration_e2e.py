@@ -18,12 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from pathlib import Path as _Path
-
-ALLOWED_DIRS = [_Path(tempfile.gettempdir())]
-
 from ms_access_mcp.application.migration import MigrationUseCases
 from ms_access_mcp.errors import Ok
+
+# Scratch files created by the fixtures live in %TEMP%; the extract/upload
+# guards require explicit allowed_dirs, so grant this tree.
+ALLOWED_DIRS = [Path(tempfile.gettempdir())]
 
 # Source fixture — must not be modified in place
 FIXTURE_PATH = Path(__file__).parent.parent / "fixtures" / "test_db.accdb"
