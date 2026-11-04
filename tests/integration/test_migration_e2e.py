@@ -18,6 +18,10 @@ from pathlib import Path
 
 import pytest
 
+from pathlib import Path as _Path
+
+ALLOWED_DIRS = [_Path(tempfile.gettempdir())]
+
 from ms_access_mcp.application.migration import MigrationUseCases
 from ms_access_mcp.errors import Ok
 
@@ -60,7 +64,7 @@ class TestMigrationE2E:
 
         This is the happy-path e2e that would have caught Defects 1 and 2.
         """
-        use_cases = MigrationUseCases(db_path=fixture_copy)
+        use_cases = MigrationUseCases(db_path=fixture_copy, allowed_dirs=ALLOWED_DIRS)
 
         # --- Extract ---
         extract_result = use_cases.extract_schema(
@@ -128,7 +132,7 @@ class TestMigrationE2E:
 
     def test_extract_schema_from_access_db(self, fixture_copy: str):
         """Verify extract_schema returns a well-formed ExtractedSchema."""
-        use_cases = MigrationUseCases()
+        use_cases = MigrationUseCases(allowed_dirs=ALLOWED_DIRS)
         result = use_cases.extract_schema(
             database_path=fixture_copy, target_type="sqlite"
         )
@@ -142,7 +146,7 @@ class TestMigrationE2E:
 
     def test_upload_schema_creates_tables(self, fixture_copy: str, temp_sqlite_db: str):
         """upload_schema creates tables in the target database."""
-        use_cases = MigrationUseCases()
+        use_cases = MigrationUseCases(allowed_dirs=ALLOWED_DIRS)
 
         extract_result = use_cases.extract_schema(
             database_path=fixture_copy, target_type="sqlite"
@@ -181,7 +185,7 @@ class TestMigrationE2E:
         SQLite foreign keys render inline in CREATE TABLE statements; schema DDL
         contains no phase-2 FK ALTER statements.
         """
-        use_cases = MigrationUseCases()
+        use_cases = MigrationUseCases(allowed_dirs=ALLOWED_DIRS)
 
         extract_result = use_cases.extract_schema(
             database_path=fixture_copy, target_type="sqlite"
@@ -211,7 +215,7 @@ class TestMigrationE2E:
 
         This is the Defect 2 probe — decimal.Decimal values must be converted to float.
         """
-        use_cases = MigrationUseCases()
+        use_cases = MigrationUseCases(allowed_dirs=ALLOWED_DIRS)
 
         extract_result = use_cases.extract_schema(
             database_path=fixture_copy, target_type="sqlite"
