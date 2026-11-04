@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -202,3 +204,383 @@ class TestCheckPath:
     def test_untrusted_has_no_match(self):
         data = self._check(_registry(), "D:\\elsewhere").data
         assert data == {"path": "D:\\elsewhere", "is_trusted": False, "match": None, "user_locations_disabled": False}
+
+
+TIME = datetime(2026, 1, 2, 15, 4)  # fixed clock injected into the service
+
+
+def _box(**overrides: str) -> dict[str, str]:
+    """Deterministic TEMP/TMP/USERPROFILE so refusals never depend on the host machine."""
+    env = {"TEMP": "C:\\Windows\\Temp", "TMP": "C:\\Windows\\Temp", "USERPROFILE": "C:\\Users\\tester"}
+    env.update(overrides)
+    return env
+
+
+def _add(reg, path, *, allowed, allow_subfolders=False, env=None, now=None):
+    from ms_access_mcp.application.trusted_locations import add_location
+
+    return add_location(
+        reg,
+        path,
+        allowed_dirs=list(allowed),
+        allow_subfolders=allow_subfolders,
+        env=_box() if env is None else env,
+        long_path=str,
+        now=(lambda: TIME) if now is None else now,
+    )
+
+
+def _rm(reg, path, *, force=False):
+    from ms_access_mcp.application.trusted_locations import remove_location
+
+    return remove_location(reg, path, force=force, long_path=str)
+
+
+def _folder(tmp_path, name="proj"):
+    folder = tmp_path / name
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder)
+
+
+class TestAddLocationWrites:
+    """S5: write HKCU LocationN with Path/AllowSubfolders/Description/Date."""
+
+    def test_writes_first_free_key_with_values(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        values = {
+            "Path": folder + "\\",
+            "AllowSubfolders": 0,
+            "Description": "ms-access-mcp",
+            "Date": "1/2/2026 3:04 PM",
+        }
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location0"
+        assert result.data["values"] == values
+        assert result.data["created"] is True
+        assert reg.writes == [("HKCU", f"{TL}\\Location0", values)]
+        assert reg.deletes == []
+        assert reg.values("HKCU", f"{TL}\\Location0") == values
+
+    def test_allow_subfolders_flag_is_written(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        result = _add(reg, folder, allowed=[tmp_path], allow_subfolders=True)
+
+        assert isinstance(result, Ok)
+        assert reg.writes[0][2]["AllowSubfolders"] == 1
+
+    def test_next_free_number_fills_gaps_and_ignores_other_subkeys(self, tmp_path):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\Other0"})
+        reg.add_key("HKCU", f"{TL}\\Location2", {"Path": "D:\\Other2"})
+        reg.add_key("HKCU", f"{TL}\\NotALocation")
+        reg.add_key("HKCU", f"{TL}\\LocationX")
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location1"
+        assert reg.writes == [("HKCU", f"{TL}\\Location1", result.data["values"])]
+
+    def test_existing_entry_for_same_folder_is_a_no_op(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        existing = {"Path": folder + "\\", "AllowSubfolders": 0, "Description": "mine", "Date": "1/1/2026"}
+        reg.add_key("HKCU", f"{TL}\\Location0", existing)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location0"
+        assert result.data["created"] is False
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_existing_folder_with_other_allow_subfolders_is_an_error(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": folder + "\\", "AllowSubfolders": 1})
+
+        result = _add(reg, folder, allowed=[tmp_path], allow_subfolders=False)
+
+        assert isinstance(result, Err)
+        assert "Location0" in result.message
+        assert "remove it first" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+
+class TestAddLocationRefusals:
+    """S5 refusals: Err with no registry write and no delete."""
+
+    def test_relative_path_refused(self, tmp_path):
+        reg = _registry()
+        result = _add(reg, "proj\\db", allowed=[tmp_path])
+        assert isinstance(result, Err)
+        assert "not an absolute" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    @pytest.mark.parametrize("unc", ["\\\\server\\share\\db", "//server/share/db"])
+    def test_unc_path_refused(self, unc, tmp_path):
+        reg = _registry()
+        result = _add(reg, unc, allowed=[tmp_path])
+        assert isinstance(result, Err)
+        assert "network" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_missing_folder_refused(self, tmp_path):
+        reg = _registry()
+        result = _add(reg, "C:\\ms-access-mcp\\no-such-folder-xyz", allowed=[Path("C:\\")])
+        assert isinstance(result, Err)
+        assert "does not exist" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_file_refused(self, tmp_path):
+        reg = _registry()
+        db = tmp_path / "Diet.accdb"
+        db.write_bytes(b"")
+        result = _add(reg, str(db), allowed=[tmp_path])
+        assert isinstance(result, Err)
+        assert "not a directory" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_unset_allowed_dirs_refused(self, tmp_path):
+        reg = _registry()
+        result = _add(reg, _folder(tmp_path), allowed=[])
+        assert isinstance(result, Err)
+        assert "ACCESS_MCP_ALLOWED_DIRS" in result.message
+        assert "unset" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_folder_outside_allowed_dirs_refused(self, tmp_path):
+        reg = _registry()
+        (tmp_path / "allowed").mkdir()
+        outside = _folder(tmp_path, "outside")
+        result = _add(reg, outside, allowed=[tmp_path / "allowed"])
+        assert isinstance(result, Err)
+        assert "ACCESS_MCP_ALLOWED_DIRS" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_drive_root_refused(self, tmp_path):
+        reg = _registry()
+        result = _add(reg, "C:\\", allowed=[tmp_path])
+        assert isinstance(result, Err)
+        assert "drive root" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_temp_folder_refused(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        result = _add(reg, folder, allowed=[tmp_path], env=_box(TEMP=str(tmp_path)))
+        assert isinstance(result, Err)
+        assert "%TEMP%" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_tmp_folder_refused(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path)
+        result = _add(reg, folder, allowed=[tmp_path], env=_box(TMP=str(tmp_path)))
+        assert isinstance(result, Err)
+        assert "%TMP%" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_downloads_folder_refused(self, tmp_path):
+        reg = _registry()
+        folder = _folder(tmp_path / "Downloads", "db")
+        result = _add(reg, folder, allowed=[tmp_path], env=_box(USERPROFILE=str(tmp_path)))
+        assert isinstance(result, Err)
+        assert "Downloads" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_user_profile_root_refused(self, tmp_path):
+        reg = _registry()
+        result = _add(reg, str(tmp_path), allowed=[tmp_path], env=_box(USERPROFILE=str(tmp_path)))
+        assert isinstance(result, Err)
+        assert "user profile" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_policy_that_disables_user_locations_refused(self, tmp_path):
+        reg = _registry()
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": 1})
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+        assert isinstance(result, Err)
+        assert "policy" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+
+class TestRemoveLocation:
+    """S6: delete only the HKCU entry for that folder, and only when tagged."""
+
+    def test_removes_tagged_entry_ignoring_case_and_trailing_slash(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, "d:\\jms\\DB\\")
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is True
+        assert result.data["key"] == "Location0"
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+        assert reg.values("HKCU", f"{TL}\\Location0") is None
+
+    def test_untagged_entry_needs_force(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db", "Description": "Corp policy"})
+
+        result = _rm(reg, "D:\\JMS\\db")
+
+        assert isinstance(result, Err)
+        assert "Corp policy" in result.message
+        assert "--force" in result.message
+        assert reg.deletes == []
+        assert reg.values("HKCU", f"{TL}\\Location0") is not None
+
+    def test_force_removes_untagged_entry(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db", "Description": "Corp policy"})
+
+        result = _rm(reg, "D:\\JMS\\db", force=True)
+
+        assert isinstance(result, Ok)
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+
+    def test_missing_entry_is_a_no_op(self):
+        reg = _registry()
+
+        result = _rm(reg, "D:\\JMS\\db")
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is False
+        assert "not a user trusted location" in result.data["message"]
+        assert reg.deletes == []
+
+    def test_hklm_and_policy_entries_are_never_removed(self):
+        reg = _registry()
+        reg.add_key("HKLM", f"{TL}\\Location0", {"Path": "D:\\JMS\\db", "Description": "ms-access-mcp"})
+        reg.add_key("HKCU", f"{POLICY_TL}\\Location1", {"Path": "D:\\JMS\\db", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, "D:\\JMS\\db")
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is False
+        assert "not a user trusted location" in result.data["message"]
+        assert reg.deletes == []
+        assert reg.values("HKLM", f"{TL}\\Location0") is not None
+        assert reg.values("HKCU", f"{POLICY_TL}\\Location1") is not None
+
+    def test_parent_folder_entry_is_not_removed_for_a_child(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\", "AllowSubfolders": 1,
+                                                      "Description": "ms-access-mcp"})
+
+        result = _rm(reg, "D:\\JMS\\db")
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is False
+        assert reg.deletes == []
+        assert reg.values("HKCU", f"{TL}\\Location0") is not None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are Windows-only")
+class TestAddLocationFollowsJunctions:
+    """S5: refusals and the written Path apply to the folder a junction points to."""
+
+    def _junction(self, link, target):
+        import subprocess
+
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+    def test_junction_into_temp_is_refused(self, tmp_path):
+        real = tmp_path / "scratch"
+        real.mkdir()
+        link = tmp_path / "proj"
+        self._junction(link, real)
+        reg = _registry()
+
+        result = _add(reg, str(link), allowed=[tmp_path], env=_box(TEMP=str(real), TMP=str(real)))
+
+        assert isinstance(result, Err)
+        assert "%TEMP%" in result.message
+        assert reg.writes == []
+
+    def test_junction_inside_temp_value_is_followed(self, tmp_path):
+        real = tmp_path / "realtemp"
+        real.mkdir()
+        temp_link = tmp_path / "templink"
+        self._junction(temp_link, real)
+        reg = _registry()
+
+        result = _add(reg, str(real), allowed=[tmp_path], env=_box(TEMP=str(temp_link), TMP=str(temp_link)))
+
+        assert isinstance(result, Err)
+        assert "%TEMP%" in result.message
+        assert reg.writes == []
+
+    def test_written_path_is_the_junction_target(self, tmp_path):
+        real = tmp_path / "db"
+        real.mkdir()
+        link = tmp_path / "alias"
+        self._junction(link, real)
+        reg = _registry()
+
+        result = _add(reg, str(link), allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["path"].casefold() == (str(real.resolve()) + "\\").casefold()
+
+
+class TestVerifierRegressions:
+    """S5/S6 cases raised by the independent verification."""
+
+    def test_add_refused_when_target_equals_temp_inside_allowed_dirs(self, tmp_path):
+        folder = _folder(tmp_path)
+        reg = _registry()
+        result = _add(reg, folder, allowed=[tmp_path], env=_box(TEMP=folder, TMP=folder))
+        assert isinstance(result, Err)
+        assert "%TEMP%" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_remove_duplicate_entries_deleted_one_per_call(self):
+        reg = _registry()
+        for name in ("Location0", "Location1"):
+            reg.add_key("HKCU", f"{TL}\\{name}", {"Path": "D:\\JMS\\db\\", "Description": "ms-access-mcp"})
+        first = _rm(reg, "D:\\JMS\\db")
+        second = _rm(reg, "D:\\JMS\\db")
+        assert first.data["deleted"] is True
+        assert second.data["deleted"] is True
+        assert [key for _hive, key in reg.deletes] == [f"{TL}\\Location0", f"{TL}\\Location1"]
+
+
+class TestPreserveListAfterPolicyRefactor:
+    """PRESERVE: listing still reads policy sources after the shared policy-key helper."""
+
+    def test_policy_location_is_still_listed(self):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{POLICY_TL}\\Location7", {"Path": "D:\\Corp\\"})
+
+        data = list_locations(reg).data
+
+        assert data["locations"] == [
+            {"hive": "HKCU-policy", "key": "Location7", "path": "D:\\Corp\\", "allow_subfolders": False,
+             "description": "", "date": ""},
+        ]
+        assert data["user_locations_disabled"] is False

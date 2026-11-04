@@ -45,8 +45,8 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S1, S2 | inline, test-first | 905c759 |
-| T2 | S3, S4 | inline, test-first | feat(trusted-locations): list and check |
-| T3 | S5, S6 | inline, test-first; own commit; independent verify (Risk item 2) | |
+| T2 | S3, S4 | inline, test-first | bf01473 |
+| T3 | S5, S6 | worker (context backstop), test-first; own commit; independent verify (Risk item 2) | feat(trusted-locations): guarded add and remove services |
 | T4 | S7, S8, S9 | inline, test-first | |
 | T5 | S5, S6 live | opt-in Windows integration test (temp folder, HKCU restored) | |
 
@@ -58,3 +58,4 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 - L4 (user): "Follow your recommendation to maintain the security. I know it can be risky or find a way to work with DB that require the trusted location such as ones in the henselmans project which are the ones created by myself" — decision: list/check are MCP + CLI; add/remove are CLI-only.
 - L5 (user): "Start implementing"
 - L6 Source plan: Engram #10125 (henselmans/mcp-trusted-locations-plan). COM `AutomationSecurity=3` hang is out of scope (separate feature).
+- L7 T3 evidence: independent verify (gentle-ai-verify) S5 met at service level, S6 met, no blockers; ~40 adversarial probes (device prefixes, junctions, 8.3, env vars) wrote nothing. Applied its note 1 (TEMP/Downloads/profile bases resolved like the target) and its regression tests. S5's `--yes`/exit-2 CLI part lands in T4.

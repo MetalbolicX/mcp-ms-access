@@ -9,19 +9,31 @@ from __future__ import annotations
 
 import ntpath
 import os
+import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..backends.office_registry import RegistryPort
 from ..errors import Err, Ok, err, ok
+from ..safety import is_path_allowed
 
-__all__ = ["OFFICE_VERSIONS", "check_path", "detect_office_version", "list_locations"]
+__all__ = [
+    "OFFICE_VERSIONS",
+    "add_location",
+    "check_path",
+    "detect_office_version",
+    "list_locations",
+    "remove_location",
+]
 
 OFFICE_VERSIONS = ("16.0", "15.0", "14.0")
 
 _SECURITY = "Access\\Security\\Trusted Locations"
+_DESCRIPTION = "ms-access-mcp"
+_ENV_PATTERN = re.compile(r"%([^%]+)%")
 
 
 def detect_office_version(registry: RegistryPort) -> Ok | Err:
@@ -40,10 +52,15 @@ def user_key(version: str) -> str:
     return f"Software\\Microsoft\\Office\\{version}\\{_SECURITY}"
 
 
+def policy_key(version: str) -> str:
+    """Policy key that can switch Trusted Locations off or on for every user."""
+    return f"Software\\Policies\\Microsoft\\Office\\{version}\\{_SECURITY}"
+
+
 def _sources(version: str) -> list[tuple[str, str, str]]:
     """(label, hive, key) for every place Access reads Trusted Locations from."""
     user = user_key(version)
-    policy = f"Software\\Policies\\Microsoft\\Office\\{version}\\{_SECURITY}"
+    policy = policy_key(version)
     return [("HKCU", "HKCU", user), ("HKLM", "HKLM", user), ("HKCU-policy", "HKCU", policy), ("HKLM-policy", "HKLM", policy)]
 
 
@@ -112,7 +129,12 @@ def normalize(value: str, long_path: Callable[[str], str] = _windows_long_path) 
 
 
 def _folder_of(path: str) -> str:
-    return str(Path(path).parent) if Path(path).is_file() else path
+    # An unreachable share raises instead of answering; treat it as a folder path.
+    try:
+        is_file = Path(path).is_file()
+    except OSError:
+        is_file = False
+    return str(Path(path).parent) if is_file else path
 
 
 def _matches(target: str, location: dict[str, Any], long_path: Callable[[str], str]) -> bool:
@@ -145,4 +167,251 @@ def check_path(
         "is_trusted": match is not None,
         "match": match,
         "user_locations_disabled": state["user_locations_disabled"],
+    })
+
+
+# =============================================================================
+# add / remove (CLI only: trusting a folder lets any code there run unprompted)
+# =============================================================================
+
+
+def _now() -> datetime:
+    return datetime.now()
+
+
+def _access_date(moment: datetime) -> str:
+    """Access-style local date stamp, e.g. ``1/2/2026 3:04 PM``."""
+    hour = moment.hour % 12 or 12
+    meridiem = "AM" if moment.hour < 12 else "PM"
+    return f"{moment.month}/{moment.day}/{moment.year} {hour}:{moment.minute:02d} {meridiem}"
+
+
+def _environment(env: Mapping[str, str] | None) -> Mapping[str, str]:
+    return os.environ if env is None else env
+
+
+def _env_get(env: Mapping[str, str], name: str) -> str:
+    """Case-insensitive ``get`` so a plain dict behaves like the Windows environment."""
+    if name in env:
+        return str(env[name])
+    wanted = name.upper()
+    for key, value in env.items():
+        if str(key).upper() == wanted:
+            return str(value)
+    return ""
+
+
+def _expand_vars(value: str, env: Mapping[str, str] | None) -> str:
+    """Expand ``%VAR%`` against *env* (then the process environment) for stable checks."""
+    source = _environment(env)
+
+    def replace(match: re.Match[str]) -> str:
+        return _env_get(source, match.group(1)) or match.group(0)
+
+    expanded = _ENV_PATTERN.sub(replace, value)
+    return os.path.expandvars(expanded)
+
+
+def _is_unc(path: str) -> bool:
+    return path.startswith(("\\\\", "//"))
+
+
+def _is_drive_root(path: str) -> bool:
+    _drive, tail = ntpath.splitdrive(path)
+    return tail.strip("\\/") == ""
+
+
+def _resolved_key(base: str, long_path: Callable[[str], str]) -> str:
+    """Normalize *base* after following links, as the target was, so junctions still compare."""
+    try:
+        if Path(base).exists():
+            base = str(Path(base).resolve())
+    except OSError:
+        pass
+    return normalize(base, long_path)
+
+
+def _within(target: str, base: str, long_path: Callable[[str], str]) -> bool:
+    """True when the normalized *target* is *base* or a folder inside it."""
+    if not base:
+        return False
+    base_key = _resolved_key(base, long_path)
+    return target == base_key or target.startswith(base_key + "\\")
+
+
+def _hkcu_entries(registry: RegistryPort, version: str) -> list[tuple[str, dict[str, str | int]]]:
+    """``(key name, values)`` for every HKCU Trusted Location Access can read."""
+    key = user_key(version)
+    entries: list[tuple[str, dict[str, str | int]]] = []
+    for name in registry.subkeys("HKCU", key) or []:
+        values = registry.values("HKCU", f"{key}\\{name}") or {}
+        if isinstance(values.get("Path"), str):
+            entries.append((name, values))
+    return entries
+
+
+def _user_locations_disabled(registry: RegistryPort, version: str) -> bool:
+    key = policy_key(version)
+    return any(_flag(registry.values(hive, key), "AllLocationsDisabled") for hive in ("HKCU", "HKLM"))
+
+
+def _next_free_key(registry: RegistryPort, key: str) -> str:
+    """Smallest ``LocationN`` not already used under *key*."""
+    used: set[int] = set()
+    for name in registry.subkeys("HKCU", key) or []:
+        if name.casefold().startswith("location") and name[len("location"):].isdigit():
+            used.add(int(name[len("location"):]))
+    index = 0
+    while index in used:
+        index += 1
+    return f"Location{index}"
+
+
+def add_location(
+    registry: RegistryPort,
+    path: str,
+    *,
+    allowed_dirs: list[Path],
+    allow_subfolders: bool = False,
+    env: Mapping[str, str] | None = None,
+    long_path: Callable[[str], str] = _windows_long_path,
+    now: Callable[[], datetime] = _now,
+) -> Ok | Err:
+    """Trust *path* for this user as ``HKCU\\...\\LocationN`` (S5).
+
+    Every refusal returns before any registry write, so a rejected folder never widens
+    macro trust. ``TEMP``/``TMP``/``USERPROFILE`` come from *env* so callers and tests
+    are not at the mercy of the ambient environment.
+    """
+    source = _environment(env)
+    raw = (path or "").strip()
+    if not raw or not ntpath.isabs(raw):
+        return err(f"Trusted Location refused: {path!r} is not an absolute folder path")
+    if _is_unc(raw):
+        return err(f"Trusted Location refused: {path!r} is a network (UNC) path, which cannot be trusted")
+    if _is_drive_root(raw):
+        return err(f"Trusted Location refused: {path!r} is a drive root, not a folder")
+
+    expanded = _expand_vars(raw, source)
+    folder = Path(expanded)
+    if not folder.exists():
+        return err(f"Trusted Location refused: {path!r} does not exist")
+    if not folder.is_dir():
+        return err(f"Trusted Location refused: {path!r} is not a directory")
+    # Junctions and symlinks are followed so every check below, and the trusted Path
+    # itself, name the real folder rather than a link that could point anywhere.
+    expanded = str(folder.resolve())
+    if _is_unc(expanded) or _is_drive_root(expanded):
+        return err(f"Trusted Location refused: {path!r} resolves to {expanded}, which cannot be trusted")
+
+    allowed = [Path(str(entry)) for entry in allowed_dirs]
+    if not allowed:
+        return err(
+            "Trusted Location refused: ACCESS_MCP_ALLOWED_DIRS is unset, so no folder may be trusted"
+        )
+    if not is_path_allowed(expanded, allowed):
+        joined = "; ".join(str(entry) for entry in allowed)
+        return err(
+            f"Trusted Location refused: {path!r} is outside ACCESS_MCP_ALLOWED_DIRS ({joined})"
+        )
+
+    target = normalize(expanded, long_path)
+    for variable in ("TEMP", "TMP"):
+        base = _env_get(source, variable)
+        if _within(target, _expand_vars(base, source), long_path):
+            return err(
+                f"Trusted Location refused: {path!r} is inside %{variable}% ({base}); "
+                "temporary folders are never trusted"
+            )
+    profile = _expand_vars(_env_get(source, "USERPROFILE"), source)
+    if profile and target == _resolved_key(profile, long_path):
+        return err(f"Trusted Location refused: {path!r} is the user profile root")
+    downloads = ntpath.join(profile, "Downloads") if profile else ""
+    if _within(target, _expand_vars(downloads, source), long_path):
+        return err(
+            f"Trusted Location refused: {path!r} is inside the user's Downloads folder ({downloads})"
+        )
+
+    version = detect_office_version(registry)
+    if isinstance(version, Err):
+        return version
+    if _user_locations_disabled(registry, version.data):
+        return err(
+            "Trusted Location refused: policy disables user locations (AllLocationsDisabled), "
+            "so no user entry can take effect"
+        )
+
+    key = user_key(version.data)
+    for name, values in _hkcu_entries(registry, version.data):
+        if normalize(str(values["Path"]), long_path) != target:
+            continue
+        existing_subfolders = bool(values.get("AllowSubfolders", 0))
+        if existing_subfolders == bool(allow_subfolders):
+            return ok(data={
+                "key": name,
+                "path": str(values["Path"]),
+                "values": values,
+                "created": False,
+                "already_exists": True,
+            })
+        return err(
+            f"{path!r} is already a Trusted Location ({name}) with "
+            f"AllowSubfolders={1 if existing_subfolders else 0}; remove it first to change it"
+        )
+
+    name = _next_free_key(registry, key)
+    values: dict[str, str | int] = {
+        "Path": ntpath.normpath(expanded).rstrip("\\") + "\\",
+        "AllowSubfolders": 1 if allow_subfolders else 0,
+        "Description": _DESCRIPTION,
+        "Date": _access_date(now()),
+    }
+    registry.write_values("HKCU", f"{key}\\{name}", values)
+    return ok(data={"key": name, "path": values["Path"], "values": values, "created": True})
+
+
+def remove_location(
+    registry: RegistryPort,
+    path: str,
+    *,
+    force: bool = False,
+    long_path: Callable[[str], str] = _windows_long_path,
+) -> Ok | Err:
+    """Remove this user's Trusted Location for *path* (S6).
+
+    Only an HKCU entry for exactly that folder is ever deleted, and only when it carries
+    this server's description unless *force* is set. HKLM and policy entries stay.
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return err("Trusted Location removal needs a folder path")
+    version = detect_office_version(registry)
+    if isinstance(version, Err):
+        return version
+
+    target = normalize(raw, long_path)
+    key = user_key(version.data)
+    for name, values in _hkcu_entries(registry, version.data):
+        if normalize(str(values["Path"]), long_path) != target:
+            continue
+        description = str(values.get("Description", ""))
+        if description != _DESCRIPTION and not force:
+            return err(
+                f"Trusted Location {name} describes {path!r} as {description or '(no description)'}, "
+                f"not {_DESCRIPTION!r}; use --force to remove it"
+            )
+        registry.delete_key("HKCU", f"{key}\\{name}")
+        return ok(data={
+            "key": name,
+            "path": str(values["Path"]),
+            "values": values,
+            "deleted": True,
+        })
+
+    return ok(data={
+        "key": None,
+        "path": raw,
+        "values": None,
+        "deleted": False,
+        "message": f"{path!r} is not a user trusted location; nothing was removed",
     })
