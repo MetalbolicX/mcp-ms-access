@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from conftest import FakeDispatcher
+from tests.unit.conftest import FakeDispatcher
 
 from ms_access_mcp.application.database import DatabaseUseCases, _get_lock_file
 from ms_access_mcp.application.maintenance import MaintenanceUseCases

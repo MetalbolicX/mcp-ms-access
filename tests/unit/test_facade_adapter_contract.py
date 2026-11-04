@@ -3,7 +3,7 @@
 Plan 042 — facade↔adapter contract alignment.
 """
 
-from conftest import FakeDispatcher
+from tests.unit.conftest import FakeDispatcher
 
 from ms_access_mcp.application.database import DatabaseUseCases
 from ms_access_mcp.backends.dao import DaoAdapter

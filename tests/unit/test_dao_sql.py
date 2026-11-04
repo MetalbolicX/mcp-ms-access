@@ -6,7 +6,7 @@ from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
-from conftest import FakeDispatcher as SharedFakeDispatcher
+from tests.unit.conftest import FakeDispatcher as SharedFakeDispatcher
 
 from ms_access_mcp.backends.dao_sql import (
     _access_sql_type,
