@@ -48,6 +48,41 @@ Honest boundaries of the model:
 - **No default row caps** on queries/exports and no connection-count cap —
   bounding is the caller's responsibility (`docs/02-contracts.md` § Limits).
 
+## Trusted Locations (Access macro trust)
+
+Access refuses to run startup VBA and macros from a folder it does not trust.
+The server can report that state, and — **from the CLI only** — change this
+user's own entries (`application/trusted_locations.py`, port
+`backends/office_registry.py`, migration path
+`odd/tasks/trusted-locations.md`).
+
+- **Read surface** — `maintenance trusted-locations list|check` on the CLI and
+  `maintenance_trusted_locations_list|check` over MCP. `list` reads HKCU, HKLM,
+  and both policy hives; `check` answers `is_trusted` plus the matching entry.
+- **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
+  MCP tool exists, and both require `--yes` (exit `2` without it, before any
+  registry access). Writes and deletes are limited to HKCU; HKLM and policy
+  entries are read-only and never removed.
+- **`add` refusals** (exit `1`, `Error:` on stderr, nothing written): relative
+  path, missing path, not a directory, UNC path, outside
+  `ACCESS_MCP_ALLOWED_DIRS` or that variable unset, drive root, `%TEMP%`, the
+  user's Downloads folder, the user profile root, or a policy that disables
+  user locations (`AllLocationsDisabled`). Refusals happen before the first
+  registry write, so a rejected folder never widens macro trust. An existing
+  entry for the same folder is a no-op; a different `AllowSubfolders` is an
+  error asking for `remove` first.
+- **`remove` guards** — only this user's entry for exactly that folder is
+  deleted, and only when its `Description` is `ms-access-mcp`; other entries
+  need `--force`. No entry is a no-op that says so.
+
+> **Security note:** Trusting a folder lets any code in files there run
+> without a prompt. That is why `add` and `remove` are CLI-only: an MCP agent
+> can inspect trust but never widen it.
+
+Off Windows the commands exit `1` with an `Error:` message; the underlying
+services remain testable through the in-memory registry fake
+(`tests/helpers/fake_registry.py`).
+
 ## Backend selection and capabilities
 
 `BackendSelector` (`backends/__init__.py`) validates and normalizes
@@ -120,10 +155,18 @@ REPAIRABLE / FATAL`, N=20 rounds); a recorded 20-round outcome matrix exists
 
 ## Diagnostics
 
-`doctor` runs seven checks (`doctor.py:40-290`): package versions, Access COM
-probe, ACE provider, DAO engine, ODBC driver, deep Access check, temp dir
-writability. Output plain or `--json`; exit 0/1. Deep probe requires
-`--deep` and an installed Access.
+`doctor` runs eight checks (`doctor.py`): package versions, Access COM probe,
+ACE provider, DAO engine, ODBC driver, Trusted Locations, deep Access check,
+temp dir writability. The `trusted_locations` check reports the Office version
+and the number of trusted locations, and prefixes its message with `WARNING:`
+when policy disables user locations; it always passes, and it reports
+"not applicable" off Windows or when no Office settings exist, so a machine
+without Access does not fail `doctor`. Output plain or `--json`; exit 0/1.
+Deep probe requires `--deep` and an installed Access.
+
+`maintenance diagnose` (CLI) and `maintenance_diagnose_environment` (MCP) run
+the same shallow checks and, when given a database path, append a
+`trusted_location` check reporting whether that database's folder is trusted.
 
 ## Distribution and client registration
 

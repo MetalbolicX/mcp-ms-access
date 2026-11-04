@@ -421,21 +421,34 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
         except Exception as e:
             return operation_error(e)
 
-    def diagnose_environment(self) -> Result:
+    def diagnose_environment(self, path: str | None = None) -> Result:
+        """Run environment checks, plus the trust state of *path*'s folder when known.
+
+        *path* is optional: without it (and without a constructor ``db_path``) the
+        result is exactly the environment check list it always was.
+        """
         from .. import doctor
 
         checks = doctor.run_checks(deep=False)
-        return _ok(
-            data=[
-                {
-                    "name": c.name,
-                    "passed": c.passed,
-                    "message": c.message,
-                    "details": c.details,
-                }
-                for c in checks
-            ]
-        )
+        payload = [
+            {
+                "name": c.name,
+                "passed": c.passed,
+                "message": c.message,
+                "details": c.details,
+            }
+            for c in checks
+        ]
+        target = path or self._db_path
+        if target:
+            trusted = doctor.check_trusted_location(str(target))
+            payload.append({
+                "name": trusted.name,
+                "passed": trusted.passed,
+                "message": trusted.message,
+                "details": trusted.details,
+            })
+        return _ok(data=payload)
 
     def recover_access(self, *, confirm: bool) -> Result:
         if err := self._confirm_gate("recover_access", confirm):

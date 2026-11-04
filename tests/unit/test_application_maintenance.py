@@ -523,6 +523,76 @@ class TestDiagnoseEnvironment:
 
         assert called
 
+    def test_diagnose_with_path_adds_trusted_location_check(self, tmp_path, monkeypatch):
+        """S7: a database path also reports whether its folder is trusted."""
+        from ms_access_mcp import doctor
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+
+        monkeypatch.setattr(doctor, "run_checks", lambda deep=False: [doctor.Check("platform", True, "ok")])
+        monkeypatch.setattr(
+            doctor,
+            "check_trusted_location",
+            lambda path: doctor.Check(
+                "trusted_location",
+                True,
+                f"Database folder {path!r} is trusted",
+                {"path": path, "is_trusted": True},
+            ),
+        )
+
+        database = tmp_path / "db.accdb"
+        database.write_bytes(b"fake database")
+        adapter = FakeMaintenanceAdapter()
+        uc = MaintenanceUseCases(adapter=adapter, readonly=True, db_path=None, allowed_dirs=[tmp_path])
+
+        result = uc.diagnose_environment(str(database))
+
+        assert isinstance(result, Ok)
+        assert [check["name"] for check in result.data] == ["platform", "trusted_location"]
+        assert result.data[-1]["details"]["is_trusted"] is True
+
+    def test_diagnose_without_path_skips_trusted_location(self, tmp_path, monkeypatch):
+        from ms_access_mcp import doctor
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+
+        monkeypatch.setattr(doctor, "run_checks", lambda deep=False: [doctor.Check("platform", True, "ok")])
+
+        def explode(path):
+            raise AssertionError("must not check trust without a database path")
+
+        monkeypatch.setattr(doctor, "check_trusted_location", explode)
+
+        adapter = FakeMaintenanceAdapter()
+        uc = MaintenanceUseCases(adapter=adapter, readonly=True, db_path=None, allowed_dirs=[tmp_path])
+
+        result = uc.diagnose_environment()
+
+        assert [check["name"] for check in result.data] == ["platform"]
+
+    def test_diagnose_falls_back_to_constructor_db_path(self, tmp_path, monkeypatch):
+        from ms_access_mcp import doctor
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+
+        monkeypatch.setattr(doctor, "run_checks", lambda deep=False: [doctor.Check("platform", True, "ok")])
+        monkeypatch.setattr(
+            doctor,
+            "check_trusted_location",
+            lambda path: doctor.Check(
+                "trusted_location", True, f"{path} is not a Trusted Location", {"is_trusted": False}
+            ),
+        )
+
+        database = tmp_path / "db.accdb"
+        database.write_bytes(b"fake database")
+        adapter = FakeMaintenanceAdapter()
+        uc = MaintenanceUseCases(
+            adapter=adapter, readonly=True, db_path=str(database), allowed_dirs=[tmp_path]
+        )
+
+        result = uc.diagnose_environment()
+
+        assert [check["name"] for check in result.data] == ["platform", "trusted_location"]
+
 
 # =============================================================================
 # TestRecoverAccess

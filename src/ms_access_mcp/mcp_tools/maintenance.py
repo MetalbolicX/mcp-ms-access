@@ -1,11 +1,14 @@
-"""MCP maintenance tools — backup, dev copy, compact/repair, diagnose.
+"""MCP maintenance tools — backup, dev copy, compact/repair, diagnose, trusted locations.
 
 recover_access is intentionally CLI-only; it would damage a multi-user Access
-session and is exposed only via the maintenance CLI group.
+session and is exposed only via the maintenance CLI group. Adding or removing an
+Access Trusted Location is CLI-only too: trusting a folder lets any code in files
+there run without a prompt, so no MCP agent may widen macro trust.
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -159,10 +162,48 @@ def maintenance_diagnose_environment(
     params: dict[str, Any] | None = None,
     confirm: bool = False,
 ) -> CallToolResult:
-    """Run environment diagnostics and return check results."""
+    """Run environment diagnostics and return check results.
+
+    With a database ``path`` the result also reports whether that database's
+    folder is an Access Trusted Location.
+    """
     uc = _new_maintenance(readonly=True)
-    result = uc.diagnose_environment()
+    result = uc.diagnose_environment(path)
     return to_mcp_result(_result_to_dict(result))
+
+
+def _trusted_location_registry():
+    """Build the registry port trusted-location tools read (patched in tests)."""
+    from ..backends.office_registry import WinRegistry
+
+    return WinRegistry()
+
+
+def _trusted_locations_unavailable() -> str | None:
+    """Why trusted-location tools cannot run here, or None on Windows."""
+    if sys.platform != "win32":
+        return "Trusted Locations are only available on Windows with Microsoft Access"
+    return None
+
+
+def maintenance_trusted_locations_list() -> CallToolResult:
+    """List every Access Trusted Location Access honours (read-only)."""
+    reason = _trusted_locations_unavailable()
+    if reason:
+        return to_mcp_result({"success": False, "error": reason})
+    from ..application.trusted_locations import list_locations
+
+    return to_mcp_result(_result_to_dict(list_locations(_trusted_location_registry())))
+
+
+def maintenance_trusted_locations_check(path: str) -> CallToolResult:
+    """Report whether *path* (or a file's folder) is a Trusted Location (read-only)."""
+    reason = _trusted_locations_unavailable()
+    if reason:
+        return to_mcp_result({"success": False, "error": reason})
+    from ..application.trusted_locations import check_path
+
+    return to_mcp_result(_result_to_dict(check_path(_trusted_location_registry(), path)))
 
 
 def maintenance_repair_with_access_cli(
@@ -271,6 +312,14 @@ _TOOLS: ToolRegistry = {
     "maintenance_diagnose_environment": (
         maintenance_diagnose_environment,
         "Run environment diagnostics and return check results.",
+    ),
+    "maintenance_trusted_locations_list": (
+        maintenance_trusted_locations_list,
+        "List every Access Trusted Location Access honours (read-only).",
+    ),
+    "maintenance_trusted_locations_check": (
+        maintenance_trusted_locations_check,
+        "Report whether a folder (or a file's folder) is an Access Trusted Location (read-only).",
     ),
     "maintenance_repair_with_access_cli": (
         maintenance_repair_with_access_cli,

@@ -217,6 +217,30 @@ VBA and macro code-object writes are disabled by default. Set `ACCESS_MCP_ENABLE
 
 The opt-in gates only `set_vba_code`, `add_vba_procedure`, `vba_replace_procedure`, `create_module`, `rename_module`, `delete_module`, `create_macro`, `rename_macro`, `delete_macro`, and `set_control_event_procedure`. It does not gate `run_macro` or form/report design writes.
 
+## Trusted Locations
+
+Access only runs startup VBA and macros from folders it has been told to trust. `ms-access-mcp` can inspect that list, and — from the CLI only — trust the exact folder that holds your own front ends.
+
+```bash
+ms-access-mcp maintenance trusted-locations list
+ms-access-mcp maintenance trusted-locations check "D:\work\henselmans\db"
+ms-access-mcp maintenance trusted-locations add "D:\work\henselmans\db" --allow-subfolders --yes
+ms-access-mcp maintenance trusted-locations remove "D:\work\henselmans\db" --yes
+```
+
+- `list` shows every location from HKCU, HKLM, and the policy hives, with `allow_network_locations` and `user_locations_disabled`.
+- `check <path>` answers `is_trusted` plus the matching location; a file path is checked by its folder, matching ignores case, trailing slashes, and 8.3 short names, and a subfolder matches only when its parent allows subfolders.
+- `add <path> [--allow-subfolders] --yes` writes `HKCU\Software\Microsoft\Office\<ver>\Access\Security\Trusted Locations\LocationN` (next free N) with `Path`, `AllowSubfolders`, `Description` `ms-access-mcp`, and `Date`.
+- `remove <path> [--force] --yes` deletes this user's entry for that folder only when its `Description` is `ms-access-mcp`; anything else needs `--force`. HKLM and policy entries are never removed.
+
+`add` and `remove` are **CLI-only on purpose**. The MCP maintenance profile exposes only `maintenance_trusted_locations_list` and `maintenance_trusted_locations_check`, so an agent can never widen macro trust. Both write commands require `--yes` and exit `2` without it, and both are refused off Windows.
+
+`add` needs the folder to be absolute, existing, a directory, inside `ACCESS_MCP_ALLOWED_DIRS` (unset means no folder may be trusted), not a UNC path, not a drive root, not `%TEMP%`, not the user's Downloads folder or profile root, and not under a policy that disables user locations. Every refusal exits `1` with an `Error:` message and writes nothing. Trusting a folder that is already trusted is a no-op that names the existing entry.
+
+`ms-access-mcp doctor` reports a `trusted_locations` check (Office version, number of locations, and a `WARNING:` when policy disables user locations), and `ms-access-mcp maintenance diagnose --db "<path>"` also reports whether that database's folder is trusted.
+
+> **Security note:** Trusting a folder lets any code in files there run without a prompt. Only trust folders you control, and prefer the narrowest folder that holds your front end.
+
 ## Crash resilience
 
 MS Access (ACE) uses write-behind caching with no write-ahead log. If the server process dies mid-write, committed pages may never be flushed, leaving stale `.ldb` lock files or a torn `.accdb`. The server installs multiple recovery rungs to bound data loss.
