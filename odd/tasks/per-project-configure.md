@@ -59,5 +59,14 @@ Workflow (user, L2): install once globally with the installer, then run the CLI 
   Accepted worker notes: opencode rewrites an identical entry as before (pre-existing); env is not
   merged on --force; `--remove` ignores --allow-dir; settings may be enabled before a later
   registration conflict exits 1 (harmless and idempotent).
+- L7 (evidence, real setup at user path D:\JMS\henselmans\db): reinstalled the tool with
+  `uv tool install --force --reinstall .` (0.2.0, doctor all checks passed); `configure pi
+  --profile full --exe-path ... --allow-dir .` wrote `.pi/settings.json` (+builtin:mcp, codemode)
+  and an entry with env ACCESS_MCP_ALLOWED_DIRS=D:\JMS\henselmans\db. Live MCP client against that
+  exact entry: 129 tools; connect_access succeeded on Training.accdb and Diet.accdb; get_tables on
+  the front-ends returned 0 tables because its contract excludes linked tables, while
+  get_tables on Training_be.accdb -> 17 (diaries, exercises, prescriptions, ...) and
+  Diet_be.accdb -> 13 (foods_effects, macronutrients, cardios, ...); get_linked_tables on the
+  front-ends lists only MSys* system objects, so user tables live in the _be files.
 - L5 (decision): S6 narrows multi-harness-configure S13 so the guard still blocks secrets but
   does not disable restore for every entry this feature now writes (a folder path is not secret).
