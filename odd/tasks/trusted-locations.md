@@ -17,7 +17,8 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 - S4 `check <path>` returns `is_trusted` and the matching location. A folder matches its exact
   location, or a parent location with `allow_subfolders`. Matching ignores case, trailing slashes
   and 8.3 short names; a file path is checked by its folder. With user locations disabled by
-  policy, HKCU locations never match.
+  policy, HKCU locations never match. A network (UNC) location matches only when
+  `AllowNetworkLocations` is on.
 - S5 `add <path>` (CLI only, `--yes` required, exit 2 without it) writes `HKCU\...\Trusted Locations\LocationN`
   (next free N) with `Path` (trailing backslash), `AllowSubfolders` (0 unless `--allow-subfolders`),
   `Description` `ms-access-mcp` and `Date`. Refused with `Error:`, exit 1 and nothing written when
@@ -43,8 +44,8 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2 | inline, test-first | |
-| T2 | S3, S4 | inline, test-first | |
+| T1 | S1, S2 | inline, test-first | 905c759 |
+| T2 | S3, S4 | inline, test-first | feat(trusted-locations): list and check |
 | T3 | S5, S6 | inline, test-first; own commit; independent verify (Risk item 2) | |
 | T4 | S7, S8, S9 | inline, test-first | |
 | T5 | S5, S6 live | opt-in Windows integration test (temp folder, HKCU restored) | |

@@ -10,6 +10,7 @@ class FakeRegistry:
 
     def __init__(self) -> None:
         self._keys: dict[tuple[str, str], dict[str, str | int]] = {}
+        self._names: dict[tuple[str, str], str] = {}
         self.writes: list[tuple[str, str, dict[str, str | int]]] = []
         self.deletes: list[tuple[str, str]] = []
 
@@ -21,7 +22,9 @@ class FakeRegistry:
         """Seed a key (and its ancestors) without recording a write."""
         parts = key.strip("\\").split("\\")
         for depth in range(1, len(parts) + 1):
-            self._keys.setdefault(self._id(hive, "\\".join(parts[:depth])), {})
+            key_id = self._id(hive, "\\".join(parts[:depth]))
+            self._keys.setdefault(key_id, {})
+            self._names.setdefault(key_id, parts[depth - 1])
         self._keys[self._id(hive, key)].update(values or {})
 
     def subkeys(self, hive: str, key: str) -> list[str] | None:
@@ -34,7 +37,7 @@ class FakeRegistry:
             if stored_hive == hive_id and stored_key.startswith(prefix):
                 rest = stored_key[len(prefix):]
                 if "\\" not in rest:
-                    names.append(rest)
+                    names.append(self._names[(stored_hive, stored_key)])
         return sorted(names)
 
     def values(self, hive: str, key: str) -> dict[str, str | int] | None:
@@ -51,4 +54,5 @@ class FakeRegistry:
         if hive != "HKCU":
             raise ValueError(f"refusing to delete outside HKCU: {hive}")
         del self._keys[self._id(hive, key)]
+        del self._names[self._id(hive, key)]
         self.deletes.append((hive, key))
