@@ -47,8 +47,8 @@ Branch `feat/trusted-locations` (stacked on `feat/per-project-configure`).
 | T1 | S1, S2 | inline, test-first | 905c759 |
 | T2 | S3, S4 | inline, test-first | bf01473 |
 | T3 | S5, S6 | worker (context backstop), test-first; own commit; independent verify (Risk item 2) | 88716b7 |
-| T4 | S7, S8, S9 | worker (context backstop), test-first | 4c27f70 + feat(trusted-locations): CLI commands and docs |
-| T5 | S5, S6 live | opt-in Windows integration test (temp folder, HKCU restored) | |
+| T4 | S7, S8, S9 | worker (context backstop), test-first | 4c27f70 + f77c0f6 |
+| T5 | S5, S6 live | opt-in Windows integration test (temp folder, HKCU restored); live run pending user OK | test(trusted-locations): opt-in live HKCU round trip |
 
 ## Log
 
