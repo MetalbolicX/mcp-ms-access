@@ -20,7 +20,7 @@ from ..models.linked_tables import (
     UpsertLinkedTableParams,
 )
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, networked, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -352,81 +352,98 @@ _TOOLS: ToolRegistry = {
     "create_table": (
         create_table,
         "Create a new table in the database.",
+        ADDITIVE,
     ),
     "alter_table": (
         alter_table,
         "Alter a table (add or drop a column).",
+        DESTRUCTIVE,
     ),
     "delete_table": (
         delete_table,
         "Delete a table from the database.",
+        DESTRUCTIVE,
     ),
     "create_index": (
         create_index,
         "Create an index on a table.",
+        ADDITIVE,
     ),
     "drop_index": (
         drop_index,
         "Drop an index from a table.",
+        DESTRUCTIVE,
     ),
     "create_relationship": (
         create_relationship,
         "Create a relationship between two tables.",
+        ADDITIVE,
     ),
     "delete_relationship": (
         delete_relationship,
         "Delete a relationship from the database.",
+        DESTRUCTIVE,
     ),
     # Linked tables
     "create_linked_table": (
         create_linked_table,
         "Create a linked (attached) table. Requires DAO backend.",
+        networked(ADDITIVE),
     ),
     "refresh_linked_table": (
         refresh_linked_table,
         "Re-authenticate a linked table with an optional new connection string.",
+        networked(OVERWRITE),
     ),
     "unlink_table": (
         unlink_table,
         "Remove a linked table without deleting the remote source table.",
+        DESTRUCTIVE,
     ),
     "upsert_linked_table": (
         upsert_linked_table,
         "Recreate a linked table preserving hidden attributes. Requires DAO backend.",
+        networked(OVERWRITE),
     ),
     # Admin
     "create_access_database": (
         create_access_database,
         "Create a blank Access database at the target path. Requires confirm=True.",
+        ADDITIVE,
     ),
     "get_database_properties": (
         get_database_properties,
         "Get database properties.",
+        READ_ONLY,
     ),
     "set_database_property": (
         set_database_property,
         "Set a database property. Requires confirm=True.",
+        OVERWRITE,
     ),
     "get_object_metadata": (
         get_object_metadata,
         "Get metadata for a database object (table, query, etc.).",
+        READ_ONLY,
     ),
     "is_connected": (
         is_connected,
         "Check that the database at path can be opened. Stateless probe per call.",
+        READ_ONLY,
     ),
     # Script execution
     "execute_sql_script": (
         execute_sql_script,
         "Execute a SQL script containing multiple statements. Requires confirm=True.",
+        DESTRUCTIVE,
     ),
 }
 
-for _tool_name, (_tool, _description) in tuple(_TOOLS.items()):
+for _tool_name, (_tool, _description, _annotations) in tuple(_TOOLS.items()):
     if _tool_name == "create_access_database":
         continue
     _wrapped_tool = _connected_tool(_tool)
-    _TOOLS[_tool_name] = (_wrapped_tool, _description)
+    _TOOLS[_tool_name] = (_wrapped_tool, _description, _annotations)
     globals()[_tool.__name__] = _wrapped_tool
 
 

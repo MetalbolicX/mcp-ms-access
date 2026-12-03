@@ -116,7 +116,7 @@ class TestConfirmGating:
 
     def _call_without_confirm(self, name: str):
         """Call the tool function with no confirm arg; return the result."""
-        fn, _desc = ddl._TOOLS[name]
+        fn, _desc, _ann = ddl._TOOLS[name]
         # Tools always have (path, params, confirm) signature
         return fn(path="dummy.mdb", params={}, confirm=False)
 
@@ -142,7 +142,7 @@ class TestConnectRefPassthrough:
                 return Err("not implemented")
 
         monkeypatch.setattr(ddl, "_new_db", lambda readonly=True: FakeDB())
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         fn(path="dummy.mdb", params={
             "name": "remote_tbl",
             "source_table": "tbl",
@@ -163,7 +163,7 @@ class TestConnectRefPassthrough:
                 return Err("not implemented")
 
         monkeypatch.setattr(ddl, "_new_db", lambda readonly=True: FakeDB())
-        fn, _desc = ddl._TOOLS["refresh_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["refresh_linked_table"]
         fn(path="dummy.mdb", params={
             "name": "remote_tbl",
             "connect_ref": "prod_dw",
@@ -183,7 +183,7 @@ class TestConnectRefPassthrough:
                 return Err("not implemented")
 
         monkeypatch.setattr(ddl, "_new_db", lambda readonly=True: FakeDB())
-        fn, _desc = ddl._TOOLS["upsert_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["upsert_linked_table"]
         fn(path="dummy.mdb", params={
             "name": "remote_tbl",
             "source_table": "tbl",
@@ -204,7 +204,7 @@ class TestConnectRefPassthrough:
                 return Err("not implemented")
 
         monkeypatch.setattr(ddl, "_new_db", lambda readonly=True: FakeDB())
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         fn(path="dummy.mdb", params={
             "name": "remote_tbl",
             "source_table": "tbl",
@@ -242,7 +242,7 @@ class TestTypedParamValidation:
     def test_create_linked_table_rejects_none_name(self, monkeypatch):
         """create_linked_table with name=None gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None, "source_table": "tbl"}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -254,7 +254,7 @@ class TestTypedParamValidation:
     def test_create_linked_table_rejects_list_connect_string(self, monkeypatch):
         """create_linked_table with connect_string=['evil'] gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         result = fn(
             path="dummy.mdb",
             params={
@@ -274,7 +274,7 @@ class TestTypedParamValidation:
     def test_create_linked_table_rejects_int_source_table(self, monkeypatch):
         """create_linked_table with source_table=42 gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "source_table": 42}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -286,7 +286,7 @@ class TestTypedParamValidation:
     def test_refresh_linked_table_rejects_none_name(self, monkeypatch):
         """refresh_linked_table with name=None gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["refresh_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["refresh_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -298,7 +298,7 @@ class TestTypedParamValidation:
     def test_refresh_linked_table_rejects_int_connect_string(self, monkeypatch):
         """refresh_linked_table connect_string is str|None — int gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["refresh_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["refresh_linked_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "connect_string": 99}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -310,7 +310,7 @@ class TestTypedParamValidation:
     def test_unlink_table_rejects_none_name(self, monkeypatch):
         """unlink_table with name=None gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["unlink_table"]
+        fn, _desc, _ann = ddl._TOOLS["unlink_table"]
         result = fn(path="dummy.mdb", params={"name": None}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -322,7 +322,7 @@ class TestTypedParamValidation:
     def test_unlink_table_rejects_list_connection_name(self, monkeypatch):
         """unlink_table with connection_name=['x'] gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["unlink_table"]
+        fn, _desc, _ann = ddl._TOOLS["unlink_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "connection_name": ["x"]}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -334,7 +334,7 @@ class TestTypedParamValidation:
     def test_upsert_linked_table_rejects_int_connect_ref(self, monkeypatch):
         """upsert_linked_table with connect_ref=77 gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["upsert_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["upsert_linked_table"]
         result = fn(
             path="dummy.mdb",
             params={"name": "remote_tbl", "source_table": "tbl", "connect_ref": 77},
@@ -350,7 +350,7 @@ class TestTypedParamValidation:
     def test_upsert_linked_table_rejects_none_name(self, monkeypatch):
         """upsert_linked_table with name=None gets the typed envelope."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["upsert_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["upsert_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None, "source_table": "tbl"}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -366,7 +366,7 @@ class TestParsedParamForwarding:
     def test_create_linked_table_valid_params_forward_defaults(self, monkeypatch):
         """create_linked_table forwards ''/''/'default' defaults for absent keys."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["create_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         fn(path="dummy.mdb", params={"name": "remote_tbl", "source_table": "tbl"}, confirm=True)
         kwargs = captured["create_linked_table"]["kwargs"]
         assert kwargs["name"] == "remote_tbl"
@@ -379,7 +379,7 @@ class TestParsedParamForwarding:
     def test_refresh_linked_table_absent_connect_string_forwards_none(self, monkeypatch):
         """refresh_linked_table forwards connect_string=None when the key is absent."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["refresh_linked_table"]
+        fn, _desc, _ann = ddl._TOOLS["refresh_linked_table"]
         fn(path="dummy.mdb", params={"name": "remote_tbl"}, confirm=True)
         kwargs = captured["refresh_linked_table"]["kwargs"]
         assert kwargs["name"] == "remote_tbl"
@@ -389,7 +389,7 @@ class TestParsedParamForwarding:
     def test_unlink_table_valid_params_forward_defaults(self, monkeypatch):
         """unlink_table forwards name and the 'default' connection_name."""
         captured = _fake_ddl_uc(monkeypatch)
-        fn, _desc = ddl._TOOLS["unlink_table"]
+        fn, _desc, _ann = ddl._TOOLS["unlink_table"]
         fn(path="dummy.mdb", params={"name": "remote_tbl"}, confirm=True)
         kwargs = captured["unlink_table"]["kwargs"]
         assert kwargs["name"] == "remote_tbl"

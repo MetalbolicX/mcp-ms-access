@@ -51,21 +51,21 @@ class TestParamValidation:
 
     def test_extract_schema_rejects_empty_params(self):
         """extract_schema with {} returns 'target_type is required'."""
-        fn, _desc = migration._TOOLS["extract_schema"]
+        fn, _desc, _ann = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_empty_params(self):
         """upload_schema with {} returns 'target_type is required'."""
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_missing_connection_string(self):
         """upload_schema with target_type but no connection_string returns error."""
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(
             path="dummy.mdb",
             params={"target_type": "sqlite"},
@@ -76,33 +76,33 @@ class TestParamValidation:
 
     def test_transfer_data_rejects_empty_params(self):
         """transfer_data with {} returns 'target_type is required'."""
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_non_string_target_type(self):
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123, "connection_string": "x"}, confirm=True)
         assert result.is_error is True
         assert "target_type" in result.content[0].text
 
     def test_transfer_data_rejects_non_string_connection_string(self):
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_string": ["evil"]}, confirm=True)
         assert result.is_error is True
         assert "connection_string" in result.content[0].text
 
     def test_get_migration_status_rejects_empty_params(self):
         """get_migration_status with {} returns 'job_id is required'."""
-        fn, _desc = migration._TOOLS["get_migration_status"]
+        fn, _desc, _ann = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "job_id is required" in result.content[0].text
 
     def test_upload_schema_rejects_missing_connection_ref_and_string(self):
         """upload_schema with neither connection_string nor connection_ref returns error."""
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(
             path="dummy.mdb",
             params={"target_type": "sqlite"},
@@ -113,7 +113,7 @@ class TestParamValidation:
 
     def test_transfer_data_rejects_missing_connection_ref_and_string(self):
         """transfer_data with neither connection_string nor connection_ref returns error."""
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(
             path="dummy.mdb",
             params={"target_type": "sqlite"},
@@ -128,7 +128,7 @@ class TestConfirmGates:
 
     def test_upload_schema_confirm_false_rejects(self):
         """upload_schema with confirm=False returns is_error with 'confirm=True'."""
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(
             path="dummy.mdb",
             params={
@@ -143,7 +143,7 @@ class TestConfirmGates:
 
     def test_transfer_data_confirm_false_rejects(self):
         """transfer_data with confirm=False returns is_error with 'confirm=True'."""
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(
             path="dummy.mdb",
             params={
@@ -162,7 +162,7 @@ class TestGetMigrationStatus:
 
     def test_unknown_job_returns_error(self):
         """Unknown job_id returns is_error containing 'not found'."""
-        fn, _desc = migration._TOOLS["get_migration_status"]
+        fn, _desc, _ann = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={"job_id": "deadbeef"}, confirm=False)
         assert result.is_error is True
         assert "not found" in result.content[0].text
@@ -183,7 +183,7 @@ class TestConnectionRefPassthrough:
                 return Err("profile not found")
 
         monkeypatch.setattr(migration, "_new_migration", lambda: FakeUC())
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_ref": "prod_dw"}, confirm=True)
         assert captured_args.get("connection_ref") == "prod_dw", \
             f"connection_ref not forwarded: {captured_args}"
@@ -200,7 +200,7 @@ class TestConnectionRefPassthrough:
                 return Err("profile not found")
 
         monkeypatch.setattr(migration, "_new_migration", lambda: FakeUC())
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_ref": "prod_dw"}, confirm=True)
         assert captured_args.get("connection_ref") == "prod_dw", \
             f"connection_ref not forwarded: {captured_args}"
@@ -217,7 +217,7 @@ class TestConnectionRefPassthrough:
                 return Err("confirm required")
 
         monkeypatch.setattr(migration, "_new_migration", lambda: FakeUC())
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         fn(path="dummy.mdb", params={
             "target_type": "sqlite",
             "connection_string": "Driver={ODBC};PWD=hunter2;",
@@ -254,7 +254,7 @@ class TestTypedParamValidation:
     def test_extract_schema_rejects_non_string_target_type(self, monkeypatch):
         """extract_schema with target_type=123 gets the typed envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["extract_schema"]
+        fn, _desc, _ann = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123})
         assert result.is_error is True
         text = result.content[0].text
@@ -266,7 +266,7 @@ class TestTypedParamValidation:
     def test_extract_schema_rejects_none_target_type(self, monkeypatch):
         """extract_schema with target_type=None gets the typed envelope, not the business one."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["extract_schema"]
+        fn, _desc, _ann = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={"target_type": None})
         assert result.is_error is True
         text = result.content[0].text
@@ -277,7 +277,7 @@ class TestTypedParamValidation:
     def test_upload_schema_rejects_list_connection_string(self, monkeypatch):
         """upload_schema with connection_string=['evil'] gets the typed envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(
             path="dummy.mdb",
             params={"target_type": "sqlite", "connection_string": ["evil"]},
@@ -293,7 +293,7 @@ class TestTypedParamValidation:
     def test_upload_schema_typed_envelope_precedes_business_check(self, monkeypatch):
         """Non-string target_type yields the typed envelope BEFORE 'connection_string is required'."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -304,7 +304,7 @@ class TestTypedParamValidation:
     def test_upload_schema_type_valid_missing_connection_keeps_business_check(self, monkeypatch):
         """Type-valid params missing connection_string still get the business envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite"}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -315,7 +315,7 @@ class TestTypedParamValidation:
     def test_transfer_data_typed_envelope_precedes_business_check(self, monkeypatch):
         """Non-string target_type yields the typed envelope BEFORE 'connection_string is required'."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": 123}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -326,7 +326,7 @@ class TestTypedParamValidation:
     def test_transfer_data_type_valid_missing_connection_keeps_business_check(self, monkeypatch):
         """Type-valid params missing connection_string still get the business envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite"}, confirm=True)
         assert result.is_error is True
         text = result.content[0].text
@@ -337,7 +337,7 @@ class TestTypedParamValidation:
     def test_transfer_data_rejects_non_dict_schema_json(self, monkeypatch):
         """transfer_data with schema_json as a list gets the typed envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         result = fn(
             path="dummy.mdb",
             params={
@@ -357,7 +357,7 @@ class TestTypedParamValidation:
     def test_get_migration_status_rejects_non_string_job_id(self, monkeypatch):
         """get_migration_status with job_id=12345 gets the typed envelope."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["get_migration_status"]
+        fn, _desc, _ann = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={"job_id": 12345})
         assert result.is_error is True
         text = result.content[0].text
@@ -373,7 +373,7 @@ class TestParsedParamForwarding:
     def test_upload_schema_minimal_valid_params_forward_defaults(self, monkeypatch):
         """upload_schema forwards empty-string/connection_ref and schema_json={} defaults."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["upload_schema"]
+        fn, _desc, _ann = migration._TOOLS["upload_schema"]
         fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_ref": "dw"}, confirm=True)
         kwargs = captured["upload_schema"]["kwargs"]
         assert kwargs["target_type"] == "sqlite"
@@ -385,7 +385,7 @@ class TestParsedParamForwarding:
     def test_transfer_data_minimal_valid_params_forward_live_defaults(self, monkeypatch):
         """transfer_data forwards live defaults: schema_json=None, auto/full, overrides=None."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["transfer_data"]
+        fn, _desc, _ann = migration._TOOLS["transfer_data"]
         fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_ref": "dw"}, confirm=True)
         kwargs = captured["transfer_data"]["kwargs"]
         assert kwargs["target_type"] == "sqlite"
@@ -398,6 +398,6 @@ class TestParsedParamForwarding:
     def test_get_migration_status_valid_job_id_forwards(self, monkeypatch):
         """get_migration_status forwards a valid job_id positionally."""
         captured = _fake_migration_uc(monkeypatch)
-        fn, _desc = migration._TOOLS["get_migration_status"]
+        fn, _desc, _ann = migration._TOOLS["get_migration_status"]
         fn(path="dummy.mdb", params={"job_id": "abcd1234"})
         assert captured["get_migration_status"]["args"] == ("abcd1234",)

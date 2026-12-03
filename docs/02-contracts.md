@@ -153,6 +153,47 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     the `WHERE` keyword
   - `export_data(path, source, out, format ∈ {csv,json,xlsx}, sheet_name="Sheet1")`
 
+## MCP tool annotations
+
+Every tool publishes MCP `ToolAnnotations` in `tools/list` with all four hints
+set explicitly (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint` on the wire). Clients use them to decide what to auto-approve.
+They are **advisory**: the `confirm` gates and write policy above still decide
+what runs.
+
+Each `_TOOLS` entry is `(fn, description, annotations)`, so a tool cannot be
+registered without a classification (`mcp_tools/_registry.py`). The vocabulary
+is four presets plus one modifier:
+
+| Preset | read-only | destructive | idempotent | Used for |
+|---|---|---|---|---|
+| `READ_ONLY` | yes | no | yes | introspection, SELECT, probes, session-only tools |
+| `ADDITIVE` | no | no | no | create/insert/add without overwriting |
+| `OVERWRITE` | no | yes | yes | set/rename/save, file exports that truncate |
+| `DESTRUCTIVE` | no | yes | no | delete/drop, arbitrary SQL, macros, form events, backup pruning |
+| `networked(preset)` | — | — | — | same preset with `openWorldHint: true` |
+
+Policy:
+
+- **Worst case.** A tool is labelled by the most dangerous behavior reachable
+  on any argument path or side effect. So `export_data`, `generate_sql` and
+  `versioning_export_*` are `OVERWRITE` (they truncate their output file);
+  `open_form`/`close_form` are `DESTRUCTIVE` (form event code may write);
+  `documentation_inspect` is `ADDITIVE` (scratch copy with
+  `include_app_logic=True`); `maintenance_backup` is `DESTRUCTIVE` (prunes old
+  backups).
+- **Open world means network only.** Only tools that can reach another server
+  are `networked`: `create_linked_table`, `refresh_linked_table`,
+  `upsert_linked_table`, `upload_schema`, `transfer_data`. Local `.accdb`/`.mdb`
+  files, the local filesystem and `msaccess.exe` are closed world.
+
+Guard tests (`tests/unit/test_mcp_annotations.py`) enumerate the `full` profile
+through `build_server` + `list_tools` and fail when a tool lacks a hint, when
+the open-world set changes, or when a name contradicts its label (`get`/`list`
+tokens, `*_exists` and `is_connected` must be read-only; `delete`, `drop`,
+`remove`, `unlink`, `discard`, `execute_raw_sql`, `execute_sql_script` and
+`run_macro` must be destructive).
+
 ## Credentials contract
 
 - **Password resolution** (`credentials.py:244-278`): local

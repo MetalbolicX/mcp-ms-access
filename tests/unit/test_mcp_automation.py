@@ -130,7 +130,7 @@ class TestNoPasswordParameter:
 
     def test_no_password_parameter(self):
         """No function signature contains a 'password' parameter."""
-        for name, (fn, _) in _TOOLS.items():
+        for name, (fn, _, _ann) in _TOOLS.items():
             sig = inspect.signature(fn)
             param_names = set(sig.parameters.keys())
             conflicts = param_names & {"password", "pwd", "passwd"}
@@ -142,7 +142,7 @@ class TestToolSignatureConvention:
 
     def test_each_tool_accepts_path_params_confirm(self):
         """Every tool's first three parameters are path, params, confirm."""
-        for name, (fn, _) in _TOOLS.items():
+        for name, (fn, _, _ann) in _TOOLS.items():
             sig = inspect.signature(fn)
             params = list(sig.parameters.keys())
             assert params[:3] == ["path", "params", "confirm"], (
