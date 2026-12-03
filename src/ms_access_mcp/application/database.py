@@ -187,23 +187,32 @@ class DatabaseUseCases:
                 connect_kwargs["password"] = password
             if getattr(self._adapter, "SUPPORTS_READONLY_CONNECT", False):
                 connect_kwargs["readonly"] = self._policy.readonly
-            for attempt in range(4):  # 1 initial + 3 retries
-                try:
-                    self._adapter.connect(db_path, **connect_kwargs)
-                    break  # connected successfully
-                except Exception as conn_err:  # noqa: PERF203 — retry loop is intentional
-                    error_msg = str(conn_err).lower()
-                    lock_patterns = ["could not use", "file already in use", "locked", "cannot open"]
-                    is_lock_error = any(p in error_msg for p in lock_patterns)
-                    is_last_attempt = attempt >= 3
+            # Core tools open through this shared, backend-agnostic opener and declare no
+            # Access COM intent of their own, so supply the session's read-only policy as
+            # the intent: a read-only session force-disables AutomationSecurity before
+            # ``OpenCurrentDatabase`` (S11). An intent the caller already declared -- the
+            # write tools that run on ``readonly=True`` sessions -- always wins, so this
+            # never force-disables startup code for a write. Non-COM backends ignore it.
+            from ..backends.access import default_com_read_only_open
 
-                    if is_last_attempt or not (is_lock_error and lock_file and Path(lock_file).exists()):  # type: ignore[arg-type]
-                        # Non-lock error, or lock but exhausted retries
-                        raise
+            with default_com_read_only_open(self._policy.readonly):
+                for attempt in range(4):  # 1 initial + 3 retries
+                    try:
+                        self._adapter.connect(db_path, **connect_kwargs)
+                        break  # connected successfully
+                    except Exception as conn_err:  # noqa: PERF203 — retry loop is intentional
+                        error_msg = str(conn_err).lower()
+                        lock_patterns = ["could not use", "file already in use", "locked", "cannot open"]
+                        is_lock_error = any(p in error_msg for p in lock_patterns)
+                        is_last_attempt = attempt >= 3
 
-                    import time as _time
+                        if is_last_attempt or not (is_lock_error and lock_file and Path(lock_file).exists()):
+                            # Non-lock error, or lock but exhausted retries
+                            raise
 
-                    _time.sleep(0.25)
+                        import time as _time
+
+                        _time.sleep(0.25)
 
             self._db_path = db_path
             self._connections[self._active_connection] = self._adapter

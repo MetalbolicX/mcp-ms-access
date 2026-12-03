@@ -43,7 +43,8 @@ AUTOMATION_SECURITY_FORCE_DISABLE = 3
 # around the shared ``DatabaseUseCases.open_database`` call, because that opener is
 # backend-agnostic and must stay unchanged for ODBC/DAO (see S10's separate opt-in);
 # the Access adapter consumes it on the caller thread, before it dispatches the open to
-# the STA thread. ``None`` means "no declared intent" and leaves the open untouched.
+# the STA thread. ``None`` means "no declared intent": ``default_com_read_only_open``
+# replaces that with the session's read-only policy, while a declared value wins.
 _com_open_read_only: ContextVar[bool | None] = ContextVar(
     "access_com_open_read_only", default=None
 )
@@ -56,6 +57,28 @@ def com_read_only_open(read_only: bool | None) -> Iterator[None]:
     Scoped to the open call only: the value is reset on exit, so it never leaks into a
     later session's open on the same thread or dispatcher.
     """
+    token = _com_open_read_only.set(read_only)
+    try:
+        yield
+    finally:
+        _com_open_read_only.reset(token)
+
+
+@contextmanager
+def default_com_read_only_open(read_only: bool) -> Iterator[None]:
+    """Declare ``read_only`` for the next COM open only if no intent is declared yet.
+
+    The backend-agnostic ``DatabaseUseCases.open_database`` opener uses this to supply
+    the session's read-only policy as the COM intent, so core read tools get
+    ``AutomationSecurity`` force-disabled (S11). An intent the caller already declared
+    always wins: automation/versioning/maintenance write tools run on ``readonly=True``
+    sessions but declare ``com_read_only=False``, and overriding that would force-disable
+    startup code for a write -- a regression S11 forbids ("Writable sessions keep the
+    current behavior"). Reset on exit, so the value never leaks to a later open.
+    """
+    if _com_open_read_only.get() is not None:
+        yield
+        return
     token = _com_open_read_only.set(read_only)
     try:
         yield

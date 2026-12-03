@@ -17,6 +17,10 @@ These tests pin, with an ordered-recording fake ``Access.Application``:
 * one real read tool (``get_forms``) and one real write tool (``run_macro``) prove
   through the public ``mcp_tools`` entry point that their own intent — not the
   session's ``readonly`` flag — reaches ``connect``;
+* the READ_ONLY core tools, which open through ``DatabaseUseCases.open_database``
+  with no declared intent of their own, supply the session's ``readonly`` policy as
+  the intent — but only when nothing is declared, so a ``readonly=True`` session's
+  write tools keep their explicit ``com_read_only=False``;
 * the session ``readonly`` flag keeps its existing meaning (the new intent keyword
   is consumed by the session registry and never reaches ``DatabaseUseCases``).
 """
@@ -399,6 +403,124 @@ class TestPublicToolIntent:
             ("OpenCurrentDatabase", str(path)),
             ("RunMacro", "AutoExec"),
         ]
+
+
+class TestCoreToolIntent:
+    """Core tools open through ``DatabaseUseCases.open_database`` (no own intent)."""
+
+    def test_core_read_open_force_disables_before_open(self, monkeypatch, tmp_path):
+        from ms_access_mcp.application.database import DatabaseUseCases, Ok
+
+        app = FakeAccessApp()
+        _install_session_backend(monkeypatch, tmp_path, app)
+        path = tmp_path / "db.accdb"
+        path.write_bytes(b"fake database")
+
+        result = DatabaseUseCases(readonly=True, allowed_dirs=[tmp_path]).open_database(str(path))
+
+        assert isinstance(result, Ok)
+        assert app.events[:3] == [
+            ("Visible", False),
+            ("AutomationSecurity", READ),
+            ("AutomationSecurity", 3),
+        ]
+        assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
+            app.events, ("OpenCurrentDatabase", str(path))
+        )
+
+    def test_core_write_open_performs_todays_sequence(self, monkeypatch, tmp_path):
+        from ms_access_mcp.application.database import DatabaseUseCases, Ok
+
+        app = FakeAccessApp()
+        _install_session_backend(monkeypatch, tmp_path, app)
+        # The session backup machinery writes outside tmp_path; keep this test pure.
+        monkeypatch.setattr(
+            "ms_access_mcp.application.database._session_backup.detect_orphaned_backup",
+            lambda _path: None,
+        )
+        monkeypatch.setattr(
+            "ms_access_mcp.application.database._session_backup.create_session_backup",
+            lambda _path: Ok(data={"backup_path": "unused"}),
+        )
+        path = tmp_path / "db.accdb"
+        path.write_bytes(b"fake database")
+
+        result = DatabaseUseCases(readonly=False, allowed_dirs=[tmp_path]).open_database(str(path))
+
+        assert isinstance(result, Ok)
+        assert app.events == [
+            ("Visible", False),
+            ("OpenCurrentDatabase", str(path)),
+        ]
+
+    def test_declared_writable_intent_wins_over_the_readonly_policy(
+        self, monkeypatch, tmp_path
+    ):
+        """A write tool's explicit ``False`` must not be overridden by ``readonly=True``."""
+        from ms_access_mcp.application.database import DatabaseUseCases, Ok
+        from ms_access_mcp.backends.access import com_read_only_open
+
+        app = FakeAccessApp()
+        _install_session_backend(monkeypatch, tmp_path, app)
+        path = tmp_path / "db.accdb"
+        path.write_bytes(b"fake database")
+
+        with com_read_only_open(False):
+            result = DatabaseUseCases(readonly=True, allowed_dirs=[tmp_path]).open_database(
+                str(path)
+            )
+
+        assert isinstance(result, Ok)
+        assert ("AutomationSecurity", 3) not in app.events
+        assert app.events == [
+            ("Visible", False),
+            ("OpenCurrentDatabase", str(path)),
+        ]
+
+    def test_connect_access_core_read_tool_force_disables_before_open(
+        self, monkeypatch, tmp_path
+    ):
+        from ms_access_mcp.mcp_tools.core import connect_access
+
+        app = FakeAccessApp()
+        _install_session_backend(monkeypatch, tmp_path, app)
+        path = tmp_path / "db.accdb"
+        path.write_bytes(b"fake database")
+
+        result = connect_access(str(path))
+
+        assert result.is_error is False
+        assert app.events[:3] == [
+            ("Visible", False),
+            ("AutomationSecurity", READ),
+            ("AutomationSecurity", 3),
+        ]
+        assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
+            app.events, ("OpenCurrentDatabase", str(path))
+        )
+
+    def test_get_tables_core_read_tool_force_disables_before_open(self, monkeypatch, tmp_path):
+        from ms_access_mcp.mcp_tools.core import get_tables
+
+        app = FakeAccessApp()
+        adapter = _install_session_backend(monkeypatch, tmp_path, app)
+        # Table listing is a DAO/ODBC capability; stub it so the tool completes and the
+        # assertion stays about the open, not about the Access adapter's read surface.
+        adapter.get_tables = lambda: []  # type: ignore[method-assign]
+        path = tmp_path / "db.accdb"
+        path.write_bytes(b"fake database")
+
+        result = get_tables(str(path))
+
+        assert result.is_error is False
+        assert app.events[:3] == [
+            ("Visible", False),
+            ("AutomationSecurity", READ),
+            ("AutomationSecurity", 3),
+        ]
+        assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
+            app.events, ("OpenCurrentDatabase", str(path))
+        )
 
 
 class TestSessionReadonlyFlagPreserved:

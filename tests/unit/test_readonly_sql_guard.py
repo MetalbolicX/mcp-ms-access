@@ -101,6 +101,44 @@ class TestReadQueryClassifierAccepts:
     def test_accepted(self, sql: str):
         assert is_read_query(sql) is True
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1;",
+            "SELECT 1 ;  ",
+            "SELECT 'a;b' FROM T",
+            "SELECT [into] FROM T",
+            "SELECT `into` FROM T",
+            "SELECT 'it''s' AS x FROM T",
+            'SELECT "abc" FROM T',
+            "(SELECT 1)",
+            "TRANSFORM Count(x) SELECT y FROM T GROUP BY y PIVOT z",
+            "\u00a0\u00a0SELECT 1",
+            "\u3000SELECT 1",
+            "\ufeffSELECT 1",
+            "\u200bSELECT 1",
+            "\x00SELECT 1",
+        ],
+        ids=[
+            "trailing-separator",
+            "trailing-separator-and-spaces",
+            "semicolon-inside-string",
+            "into-as-bracketed-name",
+            "into-as-backticked-name",
+            "doubled-quote-escape",
+            "double-quoted-literal",
+            "leading-parens",
+            "transform-pivot",
+            "leading-nbsp",
+            "leading-ideographic-space",
+            "leading-bom",
+            "leading-zero-width-space",
+            "leading-nul",
+        ],
+    )
+    def test_adversarial_accepted(self, sql: str):
+        assert is_read_query(sql) is True
+
 
 class TestReadQueryClassifierRejects:
     @pytest.mark.parametrize(
@@ -137,6 +175,58 @@ class TestReadQueryClassifierRejects:
         ],
     )
     def test_rejected(self, sql: str):
+        assert is_read_query(sql) is False
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "/* x */ DELETE FROM T",
+            "-- x\nDELETE FROM T",
+            "DELETE FROM T /* x */",
+            "/* SELECT */ DELETE FROM T",
+            "(DELETE FROM T)",
+            "((DELETE FROM T))",
+            "(SELECT 1); DELETE FROM T",
+            "select*into t2 from t",
+            "SELECT a INTO [T2] FROM T",
+            "SELECT a FROM (SELECT b INTO T2 FROM T)",
+            "SELECT a FROM T UNION SELECT b FROM T INTO X",
+            "SELECT 1; ; DELETE FROM T",
+            "SELECT 1; [DELETE FROM T]",
+            "PARAMETERS a Text; DELETE FROM T",
+            "EXEC MyQuery",
+            "EXECUTE MyQuery",
+            "{call MyProc}",
+            "MyQuery",
+            "PROCEDURE q AS SELECT 1",
+            "CREATE PROCEDURE q AS SELECT 1",
+            "\ufeffDELETE FROM T",
+        ],
+        ids=[
+            "leading-block-comment",
+            "leading-line-comment",
+            "trailing-block-comment",
+            "comment-naming-select",
+            "wrapped-delete",
+            "double-wrapped-delete",
+            "wrapped-select-then-delete",
+            "select-into-no-spaces",
+            "select-into-bracketed-target",
+            "select-into-in-subquery",
+            "select-into-after-union",
+            "double-separator-then-delete",
+            "bracketed-second-statement",
+            "parameters-then-delete",
+            "exec-saved-query",
+            "execute-saved-query",
+            "odbc-call-escape",
+            "bare-saved-query-name",
+            "procedure-definition",
+            "create-procedure",
+            "leading-bom-delete",
+        ],
+    )
+    def test_adversarial_rejected(self, sql: str):
         assert is_read_query(sql) is False
 
 
@@ -176,6 +266,27 @@ def test_query_data_still_runs_select_on_a_read_only_session():
     assert result.data == [{"id": 1}]
     assert result.rowcount == 1
     assert adapter.executed == [("SELECT id FROM T", None, None)]
+
+
+def test_query_data_runs_a_bom_prefixed_select_unchanged():
+    """A leading BOM must not turn a legitimate SELECT into a rejection."""
+    adapter = _RecordingAdapter()
+
+    result = _session(adapter).query_data("\ufeffSELECT id FROM T")
+
+    assert isinstance(result, Ok)
+    assert adapter.executed == [("\ufeffSELECT id FROM T", None, None)]
+
+
+def test_query_data_rejects_a_bom_prefixed_delete_before_it_reaches_the_adapter():
+    """Skipping leading noise must never make a write shape acceptable."""
+    adapter = _RecordingAdapter()
+
+    result = _session(adapter).query_data("\ufeffDELETE FROM T")
+
+    assert isinstance(result, Err)
+    assert result.message == READ_ONLY_MESSAGE
+    assert adapter.executed == []
 
 
 # ---------------------------------------------------------------------------

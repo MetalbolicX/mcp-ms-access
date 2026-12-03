@@ -57,9 +57,10 @@ Source: item A2 of `docs/mcp-protocol-upgrades.md`.
 | T0 | — | prerequisite: commit the mcp SDK 2.x dependency migration separately on `main` (user OK, L5) | `fa12313`, `73fae2c` on `main` |
 | T1 | S2, S3, S6, S7, S1 (core) | worker together with T2 (L6), test-first; Risk: item 2 | — |
 | T2 | S1, S4, S5 | worker together with T1 (L6): classify analysis, automation, ddl, maintenance, migration, versioning, re-verifying each row against source | — |
-| T3 | S9 | inline | — |
-| T5 | S10 | worker, parallel with T6 (disjoint surfaces), test-first; own commit; Risk: item 2 | — |
-| T6 | S11 | worker, parallel with T5 (disjoint surfaces), test-first; own commit; Risk: item 2 | — |
+| T3 | S9 | inline | `1a4aab8` (with T1, T2) |
+| T5 | S10 | worker, parallel with T6 (disjoint surfaces), test-first; own commit; Risk: item 2 | `b603b67`; follow-up fix in T7 |
+| T6 | S11 | worker, parallel with T5 (disjoint surfaces), test-first; own commit; Risk: item 2 | `6958687`; incomplete per L11, closed by T7 |
+| T7 | S10, S11 | worker: cover core COM opens without overriding declared intent; strip BOM/zero-width before the SQL classifier; Risk: item 2 | — |
 | T4 | S1-S11 | gentle-ai-verify (Risk: item 2) + RDD assess on each commit; re-verify S4 after T5/T6 | — |
 
 Commit order: T5, T6 (guards first, each truthful on its own), then T1-T3 (annotations).
@@ -109,6 +110,20 @@ Risk: item 2 — a wrong `read_only_hint=true` on a writing tool lowers client-s
   READ_ONLY (transient `.laccdb` lock only). B1/B2 need a user decision (fix the guard vs relabel).
 - L9 (user decisions, verbatim): B1 "Fix the guard (Recommended)"; B2 "Fix the guard (Recommended)".
   Added S10, S11, T5, T6; S8 now names S10/S11 as the only intended behavior changes.
+- L10 Commits: T5 `b603b67`, annotations T1-T3 `1a4aab8`, T6 `6958687`. T6 used option A (each tool
+  passes `com_read_only`), because automation/versioning/maintenance write tools run on
+  `readonly=True` sessions, so the session flag cannot distinguish read from write (worker evidence
+  `mcp_tools/automation.py:81`, `versioning.py:36`, `maintenance.py:41-43`). Slice note: the branch
+  carries 25 earlier unpushed `main` commits; the feature itself is 4 commits after `73fae2c`.
+- L11 T4 re-verify (task mx6zec3r-8-hjr1): S8 PASS (0 diffs over 131 tools), S10 PASS (60+ adversarial
+  inputs, zero writes accepted). S11/S4 FAIL: 11 READ_ONLY core tools call
+  `DatabaseUseCases.open_database` with no `com_read_only_open`, so with `ACCESS_MCP_BACKEND=com` startup
+  code still runs (`mcp_tools/core.py:69-115`, reproduced with a fake COM app). The verifier's suggested
+  fix (unconditional wrap from `policy.readonly` inside `open_database`) is rejected: it would override
+  the explicit `com_read_only=False` of write tools on `readonly=True` sessions (e.g. `run_macro`).
+  Required: `open_database` supplies `policy.readonly` only when no intent is declared. Should-fix
+  accepted: a leading BOM / zero-width space / NUL makes a legitimate SELECT rejected
+  (`application/sql_builder.py:75`). Kept as is: `PARAMETERS into Long; SELECT ...` rejected (fail closed).
 - L4 Baseline before this feature: mcp 2.3.0, unit suite 2437 passed / 3 skipped, ruff clean,
   pyright 0. SDK 2.3.0 `MCPServer.add_tool` accepts `annotations: ToolAnnotations | None`;
   `mcp.types.ToolAnnotations` fields: `title`, `read_only_hint`, `destructive_hint`,

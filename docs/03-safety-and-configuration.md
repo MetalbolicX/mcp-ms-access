@@ -48,14 +48,20 @@ database with `Only SELECT queries are allowed on a read-only connection`
 (`application/sql_builder.py` `is_read_query`). Read-only ODBC sessions also open
 the driver handle with `readonly=True` (`backends/odbc.py`).
 
-Read tools that open the database through Access COM (automation, versioning,
-maintenance) set `AutomationSecurity` to `msoAutomationSecurityForceDisable` (3)
-before `OpenCurrentDatabase`, so AutoExec macros and startup-form code do not run
-during a read, even when the database sits in a trusted location. Write tools
-open exactly as before, startup code included; each tool passes its own read
-intent (`com_read_only`) to the session registry, and an adapter that
-force-disabled a reused Access instance restores the instance's previous value
-before a writable open (`backends/access/__init__.py`).
+Read-only opens through Access COM set `AutomationSecurity` to
+`msoAutomationSecurityForceDisable` (3) before `OpenCurrentDatabase`, so AutoExec
+macros and startup-form code do not run during a read, even when the database
+sits in a trusted location. This covers MCP read tools in every profile and,
+with `ACCESS_MCP_BACKEND=com`, the core tools, CLI commands run without
+`--allow-write`, and the documentation worker. Write tools open exactly as
+before, startup code included. Automation, versioning and maintenance tools
+declare their own read intent (`com_read_only`) to the session registry, and a
+declared intent always wins over the session's `readonly` flag
+(`backends/access/__init__.py`). An adapter that force-disabled a reused Access
+instance restores the instance's previous value before a writable open.
+
+SQL text arriving at a read query may start with a BOM, a zero-width space or
+NUL; these are skipped before the statement is classified.
 
 Honest boundaries of the model:
 

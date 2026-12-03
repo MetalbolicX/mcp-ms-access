@@ -60,6 +60,12 @@ _READ_KEYWORDS = frozenset({"SELECT", "TRANSFORM"})
 _PARAMETERS_KEYWORD = "PARAMETERS"
 _INTO_KEYWORD = "INTO"
 
+# Characters that may precede the first keyword without changing what the statement is:
+# ordinary whitespace plus a byte-order mark, a zero-width space and NUL, none of which
+# ``str.isspace`` reports. They are copied onto the statement from clients that keep a
+# file's encoding mark or a stray control byte, so a legitimate SELECT must still read.
+_SKIPPABLE_LEADING = " \t\r\n\f\v\ufeff\u200b\x00"
+
 # Token kinds emitted by ``_tokenize_sql``. Literals and bracketed/backticked names are
 # kept as opaque single tokens so keywords inside them are never misread as SQL syntax.
 _WORD = "word"
@@ -161,14 +167,14 @@ def is_read_query(sql: str) -> bool:
 
     Accepted: a statement whose first keyword is ``SELECT`` (but not
     ``SELECT ... INTO``), ``TRANSFORM``, or ``PARAMETERS ...;`` followed by one of
-    those. Keyword matching is case-insensitive and leading whitespace and opening
-    parentheses are ignored. ``INTO`` is only detected as a word outside string
-    literals and bracketed/backticked names, so ``SELECT 'into' AS x`` and
-    ``SELECT [into] FROM T`` stay readable. A ``;`` that ends the ``PARAMETERS``
-    clause is allowed and a single trailing ``;`` is harmless, but any separator
-    followed by another statement is rejected.
+    those. Keyword matching is case-insensitive and leading whitespace, opening
+    parentheses, a byte-order mark, a zero-width space and NUL are ignored. ``INTO``
+    is only detected as a word outside string literals and bracketed/backticked names,
+    so ``SELECT 'into' AS x`` and ``SELECT [into] FROM T`` stay readable. A ``;`` that
+    ends the ``PARAMETERS`` clause is allowed and a single trailing ``;`` is harmless,
+    but any separator followed by another statement is rejected.
     """
-    tokens = _tokenize_sql(sql)
+    tokens = _tokenize_sql(sql.lstrip(_SKIPPABLE_LEADING))
     statement = _statement_tokens(tokens)
     if not _starts_with_read_keyword(statement):
         return False
