@@ -60,8 +60,8 @@ Source: item A2 of `docs/mcp-protocol-upgrades.md`.
 | T3 | S9 | inline | `1a4aab8` (with T1, T2) |
 | T5 | S10 | worker, parallel with T6 (disjoint surfaces), test-first; own commit; Risk: item 2 | `b603b67`; follow-up fix in T7 |
 | T6 | S11 | worker, parallel with T5 (disjoint surfaces), test-first; own commit; Risk: item 2 | `6958687`; incomplete per L11, closed by T7 |
-| T7 | S10, S11 | worker: cover core COM opens without overriding declared intent; strip BOM/zero-width before the SQL classifier; Risk: item 2 | — |
-| T4 | S1-S11 | gentle-ai-verify (Risk: item 2) + RDD assess on each commit; re-verify S4 after T5/T6 | — |
+| T7 | S10, S11 | worker: cover core COM opens without overriding declared intent; strip BOM/zero-width before the SQL classifier; Risk: item 2 | `2f52321` |
+| T4 | S1-S11 | gentle-ai-verify (Risk: item 2) + RDD assess on each commit; re-verify S4 after T5/T6 | verify PASS at `2f52321` (L12); native review `review-7cd4da288c620a1a` approved (L13) |
 
 Commit order: T5, T6 (guards first, each truthful on its own), then T1-T3 (annotations).
 
@@ -124,6 +124,26 @@ Risk: item 2 — a wrong `read_only_hint=true` on a writing tool lowers client-s
   Required: `open_database` supplies `policy.readonly` only when no intent is declared. Should-fix
   accepted: a leading BOM / zero-width space / NUL makes a legitimate SELECT rejected
   (`application/sql_builder.py:75`). Kept as is: `PARAMETERS into Long; SELECT ...` rejected (fail closed).
+- L12 T4 final verify (task mx70kqm2-a-n64a) at `2f52321`: S4, S8, S10, S11 PASS. 10 of 11 READ_ONLY core
+  tools force-disable on a COM open (`list_connections` opens nothing); all 83 non-READ_ONLY
+  automation/versioning/maintenance tools declare `readonly=False` and get no ForceDisable, including
+  lazy connect and reconnect; 36 adversarial SQL inputs, zero writes accepted; unit suite 2531 passed,
+  3 skipped; ruff clean; pyright 0. Advisory: `open_form`/`close_form` (DESTRUCTIVE) declare read intent,
+  so form event code no longer runs on their open (safe direction, behavior change).
+- L13 Native review of `73fae2c..2f52321` (lenses risk, resilience, reliability; escalated item 2):
+  approved and acknowledged, lineage `review-7cd4da288c620a1a`. Ten non-blocking advisory findings,
+  kept as follow-ups (parent assessment in brackets):
+  R1-export-tools-readonly-mislabel [disputed: both verifier passes traced `export_*_to_text` to
+  returning text with only a `mkstemp` scratch file, `application/automation.py:611`,
+  `backends/versioning.py:57-92`; the reviewer inferred a file write from the name];
+  R1-name-guard-coverage-gap [valid: pin the READ_ONLY set as a closed list];
+  R1-query-data-readonly-label [not reachable via MCP: the `query_data` tool always opens a read-only
+  session, `mcp_tools/core.py:264`]; R3-1/R4-3 comment-prefixed SELECT rejected [valid, fail-closed;
+  Jet rejects SQL comments anyway]; R3-2 `_adapter_lifecycle` intent path lacks a public test
+  [valid]; R3-3/R4-1 prior AutomationSecurity remembered per adapter, so a surviving Access instance
+  can keep ForceDisable into a new adapter's writable open [valid edge, abnormal-shutdown only; also
+  verifier advisory]; R4-2 ODBC reconnect reopens the handle writable [valid, SQL guard still
+  holds; also flagged by the T5 worker]; R3-4 `open_session` falls back to `readonly=True` [latent].
 - L4 Baseline before this feature: mcp 2.3.0, unit suite 2437 passed / 3 skipped, ruff clean,
   pyright 0. SDK 2.3.0 `MCPServer.add_tool` accepts `annotations: ToolAnnotations | None`;
   `mcp.types.ToolAnnotations` fields: `title`, `read_only_hint`, `destructive_hint`,
