@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.prompts import Prompt
-from mcp.server.fastmcp.prompts.base import PromptArgument
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.prompts import Prompt
+from mcp.server.mcpserver.prompts.base import PromptArgument
 
 PromptFn = Callable[..., str]
 
@@ -100,7 +100,7 @@ _PROMPTS: dict[str, tuple[str, PromptFn, list[PromptArgument]]] = {
 }
 
 
-def register_prompts(mcp: FastMCP) -> None:
+def register_prompts(mcp: MCPServer) -> None:
     """Register all workflow prompts, independent of the selected tool profile."""
     for name, (description, fn, arguments) in _PROMPTS.items():
         mcp.add_prompt(

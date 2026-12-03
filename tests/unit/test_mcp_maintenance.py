@@ -97,7 +97,7 @@ class TestMaintenanceConnectedCompactRepair:
             str(path), params={"mode": "compact"}, confirm=True
         )
 
-        assert result.isError is False
+        assert result.is_error is False
         assert adapter.connected_at_dispatch is True
         assert adapter.connected is False  # per-call session closes after dispatch
         assert adapter.connected_path == str(path)
@@ -122,7 +122,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
 
     def test_maintenance_dev_copy_status_returns_result(self):
         from ms_access_mcp.mcp_tools.maintenance import maintenance_dev_copy_status
@@ -139,7 +139,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
 
     def test_maintenance_dev_copy_create_returns_result(self, tmp_path):
         from ms_access_mcp.mcp_tools.maintenance import maintenance_dev_copy_create
@@ -156,7 +156,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
 
     def test_maintenance_dev_copy_deploy_returns_result(self, tmp_path):
         from ms_access_mcp.mcp_tools.maintenance import maintenance_dev_copy_deploy
@@ -177,7 +177,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
 
     def test_maintenance_compact_repair_returns_result(self, monkeypatch, tmp_path):
         from ms_access_mcp.backends import BackendSelector
@@ -212,7 +212,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
         MockUC.assert_called_once()
         assert MockUC.call_args.kwargs["db_path"] == str(path)
 
@@ -231,7 +231,7 @@ class TestMaintenanceToolFunctions:
         assert hasattr(result, "content")
         block = result.content[0]
         assert isinstance(block, TextContent)
-        assert result.isError is False
+        assert result.is_error is False
 
     def test_maintenance_dev_copy_deploy_confirm_false_returns_error(self, tmp_path):
         from ms_access_mcp.mcp_tools.maintenance import maintenance_dev_copy_deploy
@@ -256,7 +256,7 @@ class TestMaintenanceErrorPath:
         from ms_access_mcp.mcp_tools.maintenance import maintenance_backup
 
         result = maintenance_backup("Z:/nonexistent/path.accdb")
-        assert result.isError is True
+        assert result.is_error is True
         block = result.content[0]
         assert isinstance(block, TextContent)
         import json
@@ -290,7 +290,7 @@ class TestMaintenanceTrustedLocationsTools:
         result = maintenance.maintenance_trusted_locations_list()
 
         payload = json.loads(result.content[0].text)
-        assert result.isError is False
+        assert result.is_error is False
         assert payload["success"] is True
         assert payload["data"]["office_version"] == "16.0"
         assert [loc["key"] for loc in payload["data"]["locations"]] == ["Location0"]
@@ -313,7 +313,7 @@ class TestMaintenanceTrustedLocationsTools:
         result = maintenance.maintenance_trusted_locations_check(str(database))
 
         payload = json.loads(result.content[0].text)
-        assert result.isError is False
+        assert result.is_error is False
         assert payload["data"]["is_trusted"] is True
         assert payload["data"]["match"]["key"] == "Location0"
 
@@ -336,7 +336,7 @@ class TestMaintenanceTrustedLocationsTools:
         result = maintenance.maintenance_trusted_locations_list()
 
         payload = json.loads(result.content[0].text)
-        assert result.isError is True
+        assert result.is_error is True
         assert "Microsoft Access settings not found" in payload["error"]
 
     def test_off_windows_reports_error(self, monkeypatch):
@@ -348,7 +348,7 @@ class TestMaintenanceTrustedLocationsTools:
         result = maintenance.maintenance_trusted_locations_list()
 
         payload = json.loads(result.content[0].text)
-        assert result.isError is True
+        assert result.is_error is True
         assert "Windows" in payload["error"]
 
 
@@ -370,5 +370,5 @@ class TestDiagnoseEnvironmentReportsTrustedLocation:
                 rowcount=0,
             )
             result = maintenance_diagnose_environment(str(database))
-        assert result.isError is False
+        assert result.is_error is False
         assert instance.diagnose_environment.call_args.args == (str(database),)

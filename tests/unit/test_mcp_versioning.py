@@ -85,7 +85,7 @@ class TestVersioningConnectedPath:
             path=path, kind="form", name="Main", out_dir=str(tmp_path / "exports")
         )
 
-        assert result.isError is False
+        assert result.is_error is False
         assert _payload(result)["success"] is True
         assert adapter.connected_at_dispatch is True
         assert adapter.connected is False  # per-call session closes after dispatch

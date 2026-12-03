@@ -14,7 +14,7 @@ with `ok()/err()` helpers.
 
 | Surface | Rendering | Evidence |
 |---|---|---|
-| MCP tool | Single `TextContent` with `json.dumps(dict)`; `isError = not success` | `mcp_tools/core.py:30-51` |
+| MCP tool | Single `TextContent` with `json.dumps(dict)`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py:30-51` |
 | MCP dict shape | Ok → `{"success": true, "data", "rowcount"}`; Err → `{"success": false, "error"}` | `core.py:54-59` |
 | CLI | Same dict shape (JSON or human mode); `format_result` returns exit code 0 (Ok) / 1 (Err) | `cli_format.py:17-42` |
 

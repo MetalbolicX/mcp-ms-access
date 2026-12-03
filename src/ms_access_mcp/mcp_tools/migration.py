@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 from pydantic import ValidationError
 
@@ -223,10 +223,10 @@ _TOOLS: ToolRegistry = {
 }
 
 
-def register(mcp: FastMCP) -> None:
-    """Register all migration tools with the FastMCP server.
+def register(mcp: MCPServer) -> None:
+    """Register all migration tools with the MCPServer instance.
 
     Args:
-        mcp: FastMCP server instance.
+        mcp: MCPServer instance.
     """
     register_tools(mcp, _TOOLS)

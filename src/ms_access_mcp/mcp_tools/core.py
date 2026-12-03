@@ -1,7 +1,7 @@
 """MCP core tools — verbatim oracle names, typed signatures.
 
 Each tool exposes concrete typed parameters rather than an opaque ``params`` dict.
-FastMCP generates JSON Schema from the function signatures automatically.
+MCPServer generates JSON Schema from the function signatures automatically.
 
 The 21 core tools are split into:
 - Read tools (introspection cohort): no write risk — no confirm param
@@ -14,7 +14,7 @@ import json
 from functools import wraps
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 
 from ..application.database import DatabaseUseCases, Err, Ok
@@ -34,20 +34,20 @@ def to_mcp_result(result: dict[str, Any]) -> CallToolResult:
     """Convert a use-case result dict to an MCP ``CallToolResult``.
 
     oracle plan-008 rule: ``{success: false, error}`` envelopes must surface as
-    ``isError: true`` with the JSON-stringified envelope as the single text block.
-    Successful results return ``isError: false`` with the same JSON payload.
+    ``is_error: true`` with the JSON-stringified envelope as the single text block.
+    Successful results return ``is_error: false`` with the same JSON payload.
 
     Args:
         result: Use-case dict with a ``success`` key.
 
     Returns:
         ``CallToolResult`` with one ``TextContent`` block and the appropriate
-        ``isError`` flag, ready to be returned from a tool function.
+        ``is_error`` flag, ready to be returned from a tool function.
     """
     payload = json.dumps(result)
     return CallToolResult(
         content=[TextContent(type="text", text=payload)],
-        isError=not result.get("success", True),
+        is_error=not result.get("success", True),
     )
 
 
@@ -509,10 +509,10 @@ _TOOLS: ToolRegistry = {
 }
 
 
-def register(mcp: FastMCP) -> None:
-    """Register all core tools with the FastMCP server.
+def register(mcp: MCPServer) -> None:
+    """Register all core tools with the MCPServer instance.
 
     Args:
-        mcp: FastMCP server instance
+        mcp: MCPServer instance
     """
     register_tools(mcp, _TOOLS)

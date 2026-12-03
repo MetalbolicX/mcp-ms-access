@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 
 from ..application.analysis import QueryAnalyzerService
@@ -298,6 +298,6 @@ _DOCUMENTATION_TOOLS: ToolRegistry = {
 }
 
 
-def register(mcp: FastMCP) -> None:
+def register(mcp: MCPServer) -> None:
     """Register all analysis tools with the MCP server."""
     register_tools(mcp, {**_TOOLS, **_DOCUMENTATION_TOOLS})

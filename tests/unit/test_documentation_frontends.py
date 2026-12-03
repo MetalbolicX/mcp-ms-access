@@ -73,7 +73,7 @@ def test_documentation_render_is_pure_and_deterministic():
 
     first = documentation_render(_minimal_evidence())
     second = documentation_render(_minimal_evidence())
-    assert first.isError is False
+    assert first.is_error is False
     assert json.loads(first.content[0].text) == json.loads(second.content[0].text)
     payload = json.loads(first.content[0].text)
     assert payload["success"] is True
@@ -86,12 +86,12 @@ def test_documentation_save_requires_operator_permission_and_confirm(monkeypatch
 
     monkeypatch.delenv("ACCESS_MCP_ALLOW_DOC_WRITE", raising=False)
     denied = documentation_save({"markdown": "report"}, str(tmp_path / "report.md"), confirm=True)
-    assert denied.isError is True
+    assert denied.is_error is True
     assert "permission denied" in json.loads(denied.content[0].text)["error"]
 
     monkeypatch.setenv("ACCESS_MCP_ALLOW_DOC_WRITE", "1")
     unconfirmed = documentation_save({"markdown": "report"}, str(tmp_path / "report.md"), confirm=False)
-    assert unconfirmed.isError is True
+    assert unconfirmed.is_error is True
     assert "confirm=True" in json.loads(unconfirmed.content[0].text)["error"]
 
 

@@ -6,16 +6,16 @@ readme = "README.md"
 authors = [{ name = "José Martínez Santana", email = "jose.martinez.santana@gmail.com" }]
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.27,<2.0",
-    "pydantic>=2.0.0",
-    "pyodbc>=5.0.0",
-    "pywin32>=306; sys_platform == 'win32'",
+    "mcp>=2.3,<3.0",
+    "pydantic>=2.14",
+    "pyodbc>=5.5",
+    "pywin32>=312; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-xlsx = ["openpyxl>=3.1.0"]
-dev = ["pytest>=8.0.0", "ruff>=0.5.0", "pyright>=1.1.300"]
-migrate = ["psycopg2-binary>=2.9.0", "mysql-connector-python>=26.7.0"]
+xlsx = ["openpyxl>=3.1"]
+dev = ["pytest>=9.2", "ruff>=0.17", "pyright>=1.1.414"]
+migrate = ["psycopg2-binary>=2.9.13", "mysql-connector-python>=26.10.0"]
 
 [project.scripts]
 ms-access-mcp = "ms_access_mcp.cli:main"

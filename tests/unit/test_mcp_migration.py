@@ -53,14 +53,14 @@ class TestParamValidation:
         """extract_schema with {} returns 'target_type is required'."""
         fn, _desc = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_empty_params(self):
         """upload_schema with {} returns 'target_type is required'."""
         fn, _desc = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_missing_connection_string(self):
@@ -71,33 +71,33 @@ class TestParamValidation:
             params={"target_type": "sqlite"},
             confirm=False,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "connection_string is required" in result.content[0].text
 
     def test_transfer_data_rejects_empty_params(self):
         """transfer_data with {} returns 'target_type is required'."""
         fn, _desc = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "target_type is required" in result.content[0].text
 
     def test_upload_schema_rejects_non_string_target_type(self):
         fn, _desc = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123, "connection_string": "x"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         assert "target_type" in result.content[0].text
 
     def test_transfer_data_rejects_non_string_connection_string(self):
         fn, _desc = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_string": ["evil"]}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         assert "connection_string" in result.content[0].text
 
     def test_get_migration_status_rejects_empty_params(self):
         """get_migration_status with {} returns 'job_id is required'."""
         fn, _desc = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "job_id is required" in result.content[0].text
 
     def test_upload_schema_rejects_missing_connection_ref_and_string(self):
@@ -108,7 +108,7 @@ class TestParamValidation:
             params={"target_type": "sqlite"},
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "connection_string is required" in result.content[0].text
 
     def test_transfer_data_rejects_missing_connection_ref_and_string(self):
@@ -119,7 +119,7 @@ class TestParamValidation:
             params={"target_type": "sqlite"},
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "connection_string is required" in result.content[0].text
 
 
@@ -127,7 +127,7 @@ class TestConfirmGates:
     """confirm gate fires before any connector work — safe, no COM dependency."""
 
     def test_upload_schema_confirm_false_rejects(self):
-        """upload_schema with confirm=False returns isError with 'confirm=True'."""
+        """upload_schema with confirm=False returns is_error with 'confirm=True'."""
         fn, _desc = migration._TOOLS["upload_schema"]
         result = fn(
             path="dummy.mdb",
@@ -138,11 +138,11 @@ class TestConfirmGates:
             },
             confirm=False,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "confirm=True" in result.content[0].text
 
     def test_transfer_data_confirm_false_rejects(self):
-        """transfer_data with confirm=False returns isError with 'confirm=True'."""
+        """transfer_data with confirm=False returns is_error with 'confirm=True'."""
         fn, _desc = migration._TOOLS["transfer_data"]
         result = fn(
             path="dummy.mdb",
@@ -153,7 +153,7 @@ class TestConfirmGates:
             },
             confirm=False,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "confirm=True" in result.content[0].text
 
 
@@ -161,10 +161,10 @@ class TestGetMigrationStatus:
     """get_migration_status hits the job tracker directly."""
 
     def test_unknown_job_returns_error(self):
-        """Unknown job_id returns isError containing 'not found'."""
+        """Unknown job_id returns is_error containing 'not found'."""
         fn, _desc = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={"job_id": "deadbeef"}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "not found" in result.content[0].text
 
 
@@ -256,7 +256,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123})
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "target_type" in text
@@ -268,7 +268,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["extract_schema"]
         result = fn(path="dummy.mdb", params={"target_type": None})
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "reached uc" not in text
@@ -283,7 +283,7 @@ class TestTypedParamValidation:
             params={"target_type": "sqlite", "connection_string": ["evil"]},
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connection_string" in text
@@ -295,7 +295,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": 123}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connection_string is required" not in text
@@ -306,7 +306,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["upload_schema"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "connection_string is required" in text
         assert "Invalid params" not in text
@@ -317,7 +317,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": 123}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connection_string is required" not in text
@@ -328,7 +328,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["transfer_data"]
         result = fn(path="dummy.mdb", params={"target_type": "sqlite"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "connection_string is required" in text
         assert "Invalid params" not in text
@@ -347,7 +347,7 @@ class TestTypedParamValidation:
             },
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "schema_json" in text
@@ -359,7 +359,7 @@ class TestTypedParamValidation:
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc = migration._TOOLS["get_migration_status"]
         result = fn(path="dummy.mdb", params={"job_id": 12345})
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "job_id" in text

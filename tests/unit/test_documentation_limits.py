@@ -3,7 +3,7 @@
 Units under test are UTF-8 bytes: the evidence/report caps count the canonical JSON
 serialization of the evidence/report object, the Markdown cap counts the Markdown
 string, and the raw CLI ingress limit is the cap plus a documented envelope allowance.
-Acceptance is inclusive (``<=`` cap); above the cap is an ``Err``/``isError`` with no
+Acceptance is inclusive (``<=`` cap); above the cap is an ``Err``/``is_error`` with no
 truncation and no destination or temporary-file side effect.
 """
 
@@ -325,7 +325,7 @@ def test_mcp_render_rejects_oversized_evidence_as_iserror(monkeypatch) -> None:
     data = _evidence_dict_with_json_size(1800)
     monkeypatch.setattr(limits, "EVIDENCE_MAX_BYTES", 1799)
     result = documentation_render(data)
-    assert result.isError is True
+    assert result.is_error is True
     payload = json.loads(result.content[0].text)
     assert payload["success"] is False
     assert "1799" in payload["error"]
@@ -341,7 +341,7 @@ def test_mcp_save_rejects_oversized_report_json_as_iserror(monkeypatch, tmp_path
     destination = tmp_path / "out.md"
 
     result = documentation_save(report, str(destination), confirm=True)
-    assert result.isError is True
+    assert result.is_error is True
     assert not destination.exists()
 
 
@@ -438,7 +438,7 @@ def test_mcp_inspect_rejects_final_status_payload_over_the_cap(monkeypatch) -> N
     evidence = EvidenceDoc.from_dict(_evidence_dict_with_json_size(target))
     monkeypatch.setattr(limits, "EVIDENCE_MAX_BYTES", target)
     result = _run_mcp_inspect(monkeypatch, evidence)
-    assert result.isError is True
+    assert result.is_error is True
     payload = json.loads(result.content[0].text)
     assert payload["success"] is False
     assert str(target) in payload["error"]
@@ -457,7 +457,7 @@ def test_cli_and_mcp_accept_and_roundtrip_an_exact_final_cap_payload(monkeypatch
     assert EvidenceDoc.from_dict(cli_payload) == evidence
 
     result = _run_mcp_inspect(monkeypatch, evidence)
-    assert result.isError is False
+    assert result.is_error is False
     mcp_payload = json.loads(result.content[0].text)["data"]
     assert mcp_payload == cli_payload
     assert len(json.dumps(mcp_payload).encode("utf-8")) == target

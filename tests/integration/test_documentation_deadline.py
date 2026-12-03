@@ -172,7 +172,7 @@ def test_real_worker_success_through_cli_and_mcp(deadline_build: dict[str, Any],
 
     result = analysis.documentation_inspect(str(db_path))
     payload = json.loads(result.content[0].text)
-    assert result.isError is False
+    assert result.is_error is False
     assert payload["success"] is True
     assert payload["data"]["source"]["backend_identity"] == "DAO"
     assert [table["name"] for table in payload["data"]["data"]["tables"]] == ["Items"]

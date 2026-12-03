@@ -114,6 +114,6 @@ def test_mcp_surfaces_actionable_disabled_message(monkeypatch):
     result = mcp_automation.set_vba_code("unused.accdb", {"module_name": "Module1", "code": "x"}, confirm=True)
 
     payload = json.loads(result.content[0].text)
-    assert result.isError is True
+    assert result.is_error is True
     assert "ACCESS_MCP_ENABLE_VBA_WRITES" in payload["error"]
     assert adapter.calls == []

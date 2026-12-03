@@ -50,7 +50,7 @@ class TestConnectedPath:
 
         result = ddl.create_table(path, params={"table": "T", "columns": {"id": "Long Integer"}}, confirm=True)
 
-        assert result.isError is False
+        assert result.is_error is False
         assert adapter.connected_at_dispatch is True
         assert adapter.connected is False  # per-call session closes after dispatch
         assert adapter.connected_path == path
@@ -95,7 +95,7 @@ class TestToolNames:
 
 
 class TestConfirmGating:
-    """Write tools require confirm=True or return isError=True."""
+    """Write tools require confirm=True or return is_error=True."""
 
     WRITE_TOOLS = {
         "create_table",
@@ -121,10 +121,10 @@ class TestConfirmGating:
         return fn(path="dummy.mdb", params={}, confirm=False)
 
     def test_write_tools_reject_without_confirm(self):
-        """Each write tool returns isError=True when confirm=False."""
+        """Each write tool returns is_error=True when confirm=False."""
         for name in self.WRITE_TOOLS:
             result = self._call_without_confirm(name)
-            assert result.isError is True, f"{name} should reject without confirm"
+            assert result.is_error is True, f"{name} should reject without confirm"
 
 
 class TestConnectRefPassthrough:
@@ -244,7 +244,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["create_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None, "source_table": "tbl"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "name" in text
@@ -264,7 +264,7 @@ class TestTypedParamValidation:
             },
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connect_string" in text
@@ -276,7 +276,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["create_linked_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "source_table": 42}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "source_table" in text
@@ -288,7 +288,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["refresh_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "name" in text
@@ -300,7 +300,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["refresh_linked_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "connect_string": 99}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connect_string" in text
@@ -312,7 +312,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["unlink_table"]
         result = fn(path="dummy.mdb", params={"name": None}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "name" in text
@@ -324,7 +324,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["unlink_table"]
         result = fn(path="dummy.mdb", params={"name": "remote_tbl", "connection_name": ["x"]}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connection_name" in text
@@ -340,7 +340,7 @@ class TestTypedParamValidation:
             params={"name": "remote_tbl", "source_table": "tbl", "connect_ref": 77},
             confirm=True,
         )
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "connect_ref" in text
@@ -352,7 +352,7 @@ class TestTypedParamValidation:
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc = ddl._TOOLS["upsert_linked_table"]
         result = fn(path="dummy.mdb", params={"name": None, "source_table": "tbl"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         text = result.content[0].text
         assert "Invalid params" in text
         assert "name" in text

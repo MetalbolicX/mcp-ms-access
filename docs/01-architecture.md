@@ -30,7 +30,7 @@ and "no win32com in application".
 ┌────────────────────────────────────────────────────────────┐
 │ Frontends                                                   │
 │   cli.py (argparse CLI, entry: ms-access-mcp)               │
-│   server.py (FastMCP stdio; `mcp` CLI subcommand, lazy)     │
+│   server.py (MCPServer stdio; `mcp` CLI subcommand, lazy)    │
 ├────────────────────────────────────────────────────────────┤
 │ mcp_tools/          profile-gated tool modules + prompts    │
 │   _registry, _session_registry, core/automation/ddl/...     │
@@ -70,7 +70,7 @@ The boundary test does not cover these; treat them as accepted caveats:
   are wired here too.
 - **MCP stdio**: the `mcp` subcommand lazily imports `server.main`
   (`cli.py:1462-1481`), keeping `--help/--version` import-light. Server:
-  `FastMCP("ms-access", lifespan=...)`, dynamic per-profile module
+  `MCPServer("ms-access", lifespan=...)`, dynamic per-profile module
   registration, prompts always registered (`server.py:82-105, 143-161`).
 - Both frontends construct the same application use cases and read the same
   `ACCESS_MCP_ALLOWED_DIRS` safety env (`cli_format.py:11`, `server.py:17`).

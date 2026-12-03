@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 
 from ..application.maintenance import MaintenanceUseCases
@@ -343,6 +343,6 @@ _TOOLS["maintenance_compact_repair"] = (
 maintenance_compact_repair = _connected_compact_repair
 
 
-def register(mcp: FastMCP) -> None:
-    """Register all maintenance tools with the FastMCP server."""
+def register(mcp: MCPServer) -> None:
+    """Register all maintenance tools with the MCPServer instance."""
     register_tools(mcp, _TOOLS)

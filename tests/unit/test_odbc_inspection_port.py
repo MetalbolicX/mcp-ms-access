@@ -727,7 +727,7 @@ def test_mcp_inspect_with_odbc_backend_returns_evidence_envelope() -> None:
     payload = json.loads(result.content[0].text)
     assert payload["success"] is True
     assert payload["data"]["source"]["backend_identity"] == "ODBC"
-    assert result.isError is False
+    assert result.is_error is False
 
 
 # ---------------------------------------------------------------------------

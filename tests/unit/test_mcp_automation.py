@@ -154,29 +154,29 @@ class TestAutomationConfirmGate:
     """Tools that modify state require confirm=True gate."""
 
     def test_set_vba_code_gate_without_confirm(self):
-        """set_vba_code without confirm returns isError=True."""
+        """set_vba_code without confirm returns is_error=True."""
         result = set_vba_code("", params={"module_name": "mod1", "code": "Sub Foo()\nEnd Sub"}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         content = json.loads(_text(result))
         assert content["success"] is False
         assert "confirm=True" in content["error"]
 
     def test_run_macro_gate_without_confirm(self):
-        """run_macro without confirm returns isError=True."""
+        """run_macro without confirm returns is_error=True."""
         result = run_macro("", params={"name": "MyMacro"}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         content = json.loads(_text(result))
         assert content["success"] is False
         assert "confirm=True" in content["error"]
 
 
 class TestAutomationBadInputs:
-    """Bad inputs return isError=True before hitting use case."""
+    """Bad inputs return is_error=True before hitting use case."""
 
     def test_create_module_invalid_module_type(self):
-        """create_module with invalid module_type returns isError=True."""
+        """create_module with invalid module_type returns is_error=True."""
         result = create_module("", params={"module_name": "mod1", "module_type": "invalid"}, confirm=True)
-        assert result.isError is True
+        assert result.is_error is True
         content = json.loads(_text(result))
         assert content["success"] is False
         assert "invalid module_type" in content["error"]
@@ -208,7 +208,7 @@ class TestAutomationConnection:
 
         result = get_forms(path)
 
-        assert result.isError is False
+        assert result.is_error is False
         assert adapter.connected_at_dispatch is True
         assert adapter.connected is False  # per-call session closes after dispatch
         assert adapter.connected_path == path

@@ -6,7 +6,7 @@ seams only:
 * ``DatabaseUseCases.query_data`` — a failed backend ``QueryResult`` must become
   ``Err`` (never a successful empty ``Ok``), with a sanitized message.
 * CLI ``query`` — the rejection must reach the process exit code and stderr.
-* MCP ``query_data`` — the rejection must surface as ``isError`` true.
+* MCP ``query_data`` — the rejection must surface as ``is_error`` true.
 
 Backends are faked at the connection/driver boundary (a fake DAO dispatcher and
 fake adapter), never by stubbing ``DatabaseUseCases`` itself, so the real
@@ -218,7 +218,7 @@ def test_cli_query_preserves_successful_no_param_query(monkeypatch, tmp_path, ca
 
 
 # ---------------------------------------------------------------------------
-# MCP seam — DAO rejection must surface as isError
+# MCP seam — DAO rejection must surface as is_error
 # ---------------------------------------------------------------------------
 
 
@@ -229,7 +229,7 @@ def test_mcp_query_data_reports_dao_param_rejection(monkeypatch, tmp_path):
 
     result = core.query_data(db_path, "SELECT 1 WHERE id = ?", params=["x"])
 
-    assert result.isError is True
+    assert result.is_error is True
     payload = json.loads(result.content[0].text)
     assert payload["success"] is False
     assert "ODBC" in payload["error"]
@@ -242,7 +242,7 @@ def test_mcp_query_data_preserves_successful_no_param_query(monkeypatch, tmp_pat
 
     result = core.query_data(db_path, "SELECT id FROM t")
 
-    assert result.isError is False
+    assert result.is_error is False
     payload = json.loads(result.content[0].text)
     assert payload["success"] is True
     assert payload["data"] == [{"id": 3}]

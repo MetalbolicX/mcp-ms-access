@@ -1987,7 +1987,7 @@ def test_inspect_empty_selection_via_odbc_is_select_none_and_transport_parity(
         result = analysis.documentation_inspect(str(core), tables=None, queries=None)
     finally:
         session.close_database()
-    assert result.isError is False
+    assert result.is_error is False
     mcp_payload = json.loads(result.content[0].text)
     assert mcp_payload["success"] is True
     mcp_evidence = mcp_payload["data"]

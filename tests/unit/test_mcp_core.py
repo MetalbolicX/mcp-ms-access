@@ -1,4 +1,4 @@
-"""Tests for mcp_tools/core.py — verbatim tool names, isError mapping, execute_raw_sql gate."""
+"""Tests for mcp_tools/core.py — verbatim tool names, is_error mapping, execute_raw_sql gate."""
 
 from __future__ import annotations
 
@@ -20,23 +20,23 @@ def _text(result) -> str:
 
 
 class TestToMcpResult:
-    """Adapter: result dict -> CallToolResult with proper isError."""
+    """Adapter: result dict -> CallToolResult with proper is_error."""
 
     def test_success_false_becomes_is_error_true(self):
-        """{success: false, error} → CallToolResult(isError=True, text=json)."""
+        """{success: false, error} → CallToolResult(is_error=True, text=json)."""
         result = {"success": False, "error": "connection failed"}
         out = to_mcp_result(result)
-        assert out.isError is True
+        assert out.is_error is True
         assert len(out.content) == 1
         parsed = json.loads(_text(out))
         assert parsed["success"] is False
         assert parsed["error"] == "connection failed"
 
     def test_success_true_becomes_is_error_false(self):
-        """{success: true, ...} → CallToolResult(isError=False, text=json)."""
+        """{success: true, ...} → CallToolResult(is_error=False, text=json)."""
         result = {"success": True, "data": ["tbl1", "tbl2"], "rowcount": 2}
         out = to_mcp_result(result)
-        assert out.isError is False
+        assert out.is_error is False
         assert len(out.content) == 1
         parsed = json.loads(_text(out))
         assert parsed["success"] is True
@@ -46,13 +46,13 @@ class TestToMcpResult:
         """Result without 'success' key treated as success."""
         result = {"data": [1, 2, 3]}
         out = to_mcp_result(result)
-        assert out.isError is False
+        assert out.is_error is False
 
     def test_explicit_success_false_is_error(self):
-        """Explicit success: False is always isError."""
+        """Explicit success: False is always is_error."""
         result = {"success": False, "error": "explicit false"}
         out = to_mcp_result(result)
-        assert out.isError is True
+        assert out.is_error is True
 
 
 class TestToolNames:
@@ -103,11 +103,11 @@ class TestExecuteRawSqlGate:
     """execute_raw_sql requires confirm=True and write policy."""
 
     def test_execute_raw_sql_gate_returns_error_without_confirm(self):
-        """execute_raw_sql without confirm returns CallToolResult(isError=True)."""
+        """execute_raw_sql without confirm returns CallToolResult(is_error=True)."""
         from ms_access_mcp.mcp_tools.core import execute_raw_sql
 
         result = execute_raw_sql("", sql="SELECT 1", confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         content = json.loads(_text(result))
         assert content["success"] is False
         assert "confirm=True" in content["error"]
@@ -152,7 +152,7 @@ class TestExecuteRawSqlGate:
 
         result = core.execute_raw_sql("db.accdb", "DELETE FROM T", confirm=True)
 
-        assert result.isError is False
+        assert result.is_error is False
         assert calls == [("action", "DELETE FROM T", True)]
 
 
@@ -200,5 +200,5 @@ def test_disconnect_access_closes_tracked_sessions():
 
     result = disconnect_access()
 
-    assert result.isError is False
+    assert result.is_error is False
     assert use_case.closed

@@ -1,4 +1,4 @@
-"""MCP server built on FastMCP — stdio transport, no stdout banners, logs to stderr."""
+"""MCP server built on MCPServer — stdio transport, no stdout banners, logs to stderr."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import logging
 import sys
 from contextlib import asynccontextmanager
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from .application.database import DatabaseUseCases
 from .backends.dispatcher import ComDispatcher
@@ -42,7 +42,7 @@ class _ServerState:
 
 
 @asynccontextmanager
-async def lifespan(server: FastMCP):
+async def lifespan(server: MCPServer):
     """Async context manager for server lifespan.
 
     Yields the server state. On exit, performs STA teardown:
@@ -79,16 +79,16 @@ async def lifespan(server: FastMCP):
 # =============================================================================
 
 
-def build_server(profile: str = "core") -> FastMCP:
-    """Build and return a FastMCP server for the given profile.
+def build_server(profile: str = "core") -> MCPServer:
+    """Build and return an MCPServer instance for the given profile.
 
     Args:
         profile: Profile name ("core", "automation", etc.)
 
     Returns:
-        Configured FastMCP instance (not yet started)
+        Configured MCPServer instance (not yet started)
     """
-    mcp = FastMCP("ms-access", lifespan=lifespan)
+    mcp = MCPServer("ms-access", lifespan=lifespan)
     register_prompts(mcp)
 
     # Load and register tools for the profile

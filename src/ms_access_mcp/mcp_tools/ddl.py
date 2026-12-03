@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 from pydantic import ValidationError
 
@@ -430,6 +430,6 @@ for _tool_name, (_tool, _description) in tuple(_TOOLS.items()):
     globals()[_tool.__name__] = _wrapped_tool
 
 
-def register(mcp: FastMCP) -> None:
-    """Register all DDL and admin tools with the FastMCP server."""
+def register(mcp: MCPServer) -> None:
+    """Register all DDL and admin tools with the MCPServer instance."""
     register_tools(mcp, _TOOLS)

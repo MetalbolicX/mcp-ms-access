@@ -84,7 +84,7 @@ class TestParamValidation:
         """analyze_query with {} returns 'sql parameter is required'."""
         fn, _desc = analysis._TOOLS["analyze_query"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "sql parameter is required" in result.content[0].text
 
     def test_analyze_query_passes_connection_name_to_analyzer(self, monkeypatch):
@@ -108,10 +108,10 @@ class TestParamValidation:
         assert '"connection_name": "reporting"' in result.content[0].text
 
     def test_generate_sql_rejects_empty_params(self):
-        """generate_sql with {} returns isError (output_path required)."""
+        """generate_sql with {} returns is_error (output_path required)."""
         fn, _desc = analysis._TOOLS["generate_sql"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
 
 
 class TestBehavioralNoCom:
@@ -121,7 +121,7 @@ class TestBehavioralNoCom:
         """The wrapper rejects a disallowed database path before dispatch."""
         fn, _desc = analysis._TOOLS["get_er_diagram"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
-        assert result.isError is True
+        assert result.is_error is True
         assert "Path not allowed" in result.content[0].text
 
     def test_generate_sql_path_not_allowed(self, monkeypatch, tmp_path):
@@ -147,7 +147,7 @@ class TestBehavioralNoCom:
             params={"output_path": "<nonexistent>.sql"},
             confirm=False,
         )
-        assert result.isError is True
+        assert result.is_error is True
         assert "Output path not allowed" in result.content[0].text
 
 
