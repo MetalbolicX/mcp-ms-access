@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Generic, Literal, TypeVar, cast
 
+from ..safety import WritePolicy
 from .database import Err, _err
 from .protocols import AdapterLifecycleProtocol
 
@@ -32,6 +33,9 @@ class AdapterLifecycle(Generic[_AdapterT]):
 
     _adapter: _AdapterT | None
     _db_path: str | None
+    # Supplied by every consumer module; carries the use case's own write policy, which
+    # is the read-only intent for the COM open on the lazily-built adapter below.
+    _policy: WritePolicy
 
     def close(self) -> None:
         """Release the active adapter, if one was created. Idempotent."""
@@ -40,6 +44,20 @@ class AdapterLifecycle(Generic[_AdapterT]):
         if callable(disconnect):
             disconnect()
 
+    def _connect_adapter(self, adapter: _AdapterT) -> None:
+        """Connect with this use case's own read-only intent for the COM open.
+
+        The intent is the use case's write policy, resolved before the adapter starts its
+        STA dispatcher; non-COM backends ignore it entirely. A consumer that declares no
+        policy reports no declared intent, which keeps today's connect path unchanged.
+        """
+        from ..backends.access import com_read_only_open
+
+        policy = getattr(self, "_policy", None)
+        intent = bool(policy.readonly) if policy is not None else None
+        with com_read_only_open(intent):
+            adapter.connect(self._db_path)
+
     def _ensure_adapter(self) -> Err | None:
         """Ensure the adapter is connected, creating it lazily if needed.
 
@@ -47,7 +65,7 @@ class AdapterLifecycle(Generic[_AdapterT]):
         """
         if self._adapter is not None:
             if not self._adapter.connected:
-                self._adapter.connect(self._db_path)
+                self._connect_adapter(self._adapter)
             return None
 
         if self._db_path is None:
@@ -65,7 +83,7 @@ class AdapterLifecycle(Generic[_AdapterT]):
                     capabilities=getattr(backends, self._capabilities_name),
                 ),
             )
-            self._adapter.connect(self._db_path)
+            self._connect_adapter(self._adapter)
             return None
         except BackendUnavailableError as e:
             self._adapter = None

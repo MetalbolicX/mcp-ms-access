@@ -11,13 +11,17 @@ Behavior invariants:
   - Teardown uses existing dispatcher (adapter.disconnect() → dispatcher.shutdown())
   - set_vba_code / compile_vba / vba_replace_procedure wrapped in _trusted_locations_wrap
   - compile_vba starts the PID-scoped dialog-killer daemon and stops it before returning
+  - A read-only open sets AutomationSecurity=3 before OpenCurrentDatabase, so AutoExec
+    macros and startup-form code never run inside a read tool (S11)
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from ...errors import AccessBackendError, AccessObjectNotFoundError
@@ -30,6 +34,34 @@ logger = logging.getLogger(__name__)
 
 # Compile command IDs by Access version (most likely first)
 _COMPILE_CMD_IDS = [301, 206, 317, 232]
+
+# ``msoAutomationSecurityForceDisable``: no macro or startup-form code runs when the
+# database is opened. Set before OpenCurrentDatabase on every read-only open.
+AUTOMATION_SECURITY_FORCE_DISABLE = 3
+
+# Read-only intent for the Access COM open on this context. The session registry sets it
+# around the shared ``DatabaseUseCases.open_database`` call, because that opener is
+# backend-agnostic and must stay unchanged for ODBC/DAO (see S10's separate opt-in);
+# the Access adapter consumes it on the caller thread, before it dispatches the open to
+# the STA thread. ``None`` means "no declared intent" and leaves the open untouched.
+_com_open_read_only: ContextVar[bool | None] = ContextVar(
+    "access_com_open_read_only", default=None
+)
+
+
+@contextmanager
+def com_read_only_open(read_only: bool | None) -> Iterator[None]:
+    """Declare the read-only intent for the next Access COM open in this context.
+
+    Scoped to the open call only: the value is reset on exit, so it never leaks into a
+    later session's open on the same thread or dispatcher.
+    """
+    token = _com_open_read_only.set(read_only)
+    try:
+        yield
+    finally:
+        _com_open_read_only.reset(token)
+
 
 # Backward-compatible alias to the captured SaveAsText macro dialect.
 _MACRO_TEMPLATE = macros._MACRO_TEMPLATE
@@ -67,14 +99,26 @@ class AccessAdapter:
         self._dispatcher = ComDispatcher()
         self._versioning = VersioningBackend(self._dispatcher)
         self._connected = False
+        # Automation security the reused Access instance had before this adapter
+        # force-disabled it (S11 leak guard). None until a read-only open remembers it.
+        self._prior_automation_security: int | None = None
 
     # ------------------------------------------------------------------ #
     # Connect / Disconnect (plan 002 — preserved verbatim)
     # ------------------------------------------------------------------ #
 
     def connect(self, db_path: str | None = None, password: str = "") -> None:
-        """Connect to Access.Application in hidden mode and open the database."""
+        """Connect to Access.Application in hidden mode and open the database.
+
+        A read-only open (declared through :func:`com_read_only_open`) force-disables
+        automation security before the open, so AutoExec macros and startup-form code
+        cannot run inside a read tool; a writable open keeps today's call sequence. Any
+        level this adapter force-disabled on a reused instance is restored before a
+        writable open, so the setting never leaks.
+        """
         target = db_path if db_path is not None else self._db_path
+        # Resolved on the caller thread; the value is a plain bool inside ``_do``.
+        read_only = _com_open_read_only.get() is True
         self._dispatcher.start()
         self._dispatcher.set_db_path(target)
 
@@ -83,6 +127,14 @@ class AccessAdapter:
 
             app = win32com.client.Dispatch("Access.Application")
             app.Visible = False
+            if read_only:
+                if self._prior_automation_security is None:
+                    self._prior_automation_security = int(app.AutomationSecurity)
+                app.AutomationSecurity = AUTOMATION_SECURITY_FORCE_DISABLE
+            elif self._prior_automation_security is not None:
+                # Reused instance: restore its own pre-force-disabled level (never an
+                # invented default) so a read-only open cannot leak into a writable one.
+                app.AutomationSecurity = self._prior_automation_security
             try:
                 app.OpenCurrentDatabase(target, False, password)
             except Exception:

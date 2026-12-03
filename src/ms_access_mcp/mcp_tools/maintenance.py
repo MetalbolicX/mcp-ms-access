@@ -33,13 +33,14 @@ class _ToolSession:
         self.stack = ExitStack()
         self.database = None
 
-    def open(self):
+    def open(self, *, com_read_only: bool | None = None):
         if self.database is None:
             self.database = self.stack.enter_context(
                 registry.open_session(
                     self.path,
                     backend="com",
                     readonly=True,
+                    com_read_only=com_read_only,
                     allowed_dirs=allowed_dirs_from_env(),
                 )
             )
@@ -70,7 +71,9 @@ def _connected_compact_tool(function: Callable[..., Any]) -> Callable[..., Any]:
 def _new_maintenance(readonly: bool = True) -> MaintenanceUseCases:
     session = _active_session.get()
     if session is not None:
-        database = session.open()
+        # com_read_only carries this tool's own read intent to the Access COM open;
+        # the session's readonly flag keeps its existing meaning.
+        database = session.open(com_read_only=readonly)
         return MaintenanceUseCases(
             adapter=database._get_adapter(),  # noqa: SLF001 - the registry-owned DB session manages this adapter
             readonly=readonly,

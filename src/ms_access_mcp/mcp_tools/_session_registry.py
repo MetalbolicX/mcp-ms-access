@@ -36,12 +36,26 @@ class SessionRegistry:
         return session
 
     @contextmanager
-    def open_session(self, path: str, **uc_kwargs: Any) -> Iterator[DatabaseUseCases]:
-        """Open and yield a database use case, closing and unregistering on exit."""
+    def open_session(
+        self, path: str, *, com_read_only: bool | None = None, **uc_kwargs: Any
+    ) -> Iterator[DatabaseUseCases]:
+        """Open and yield a database use case, closing and unregistering on exit.
+
+        ``com_read_only`` is the calling tool's own read intent for the Access COM open.
+        It is consumed here (it is not a ``DatabaseUseCases`` argument) and handed to the
+        Access adapter through ``com_read_only_open``, because the shared backend opener
+        is unchanged for ODBC/DAO. When not supplied, the session ``readonly`` flag --
+        which ``ddl``/``analysis`` already forward from their tools -- is used instead.
+        The existing ``readonly`` flag keeps reaching ``DatabaseUseCases`` exactly as before.
+        """
         session = DatabaseUseCases(**uc_kwargs)
         self.track(session)
+        intent = com_read_only if com_read_only is not None else uc_kwargs.get("readonly", True)
         try:
-            result = session.open_database(path)
+            from ..backends.access import com_read_only_open
+
+            with com_read_only_open(bool(intent)):
+                result = session.open_database(path)
             if isinstance(result, Err):
                 raise SessionOpenError(result)
             yield session
