@@ -1,0 +1,192 @@
+# MCP Protocol Upgrades — Candidate Improvements
+
+Status: candidate list, not an approved plan. Nothing here is implemented.
+
+Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
+protocol revisions `2025-11-25` and `2026-07-28`.
+
+## Where the server stands today
+
+| Surface | Current state | Evidence |
+|---|---|---|
+| SDK | `mcp 2.3.0` (Python SDK) | `pyproject.toml:9` |
+| Negotiated protocol | `2025-11-25` | stdio `initialize` handshake |
+| Modern protocol | `2026-07-28` supported by the SDK (`server/discover`), not yet negotiated by our clients | `mcp_types.version` |
+| Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
+| Tool metadata | none — no `annotations`, `icons`, `title`, `output_schema` | `tools/list` wire output |
+| Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
+| Resources | none | no `add_resource` call in `src/` |
+| Server metadata | `serverInfo.version` is empty, no `instructions` | `mcp.server.mcpserver.MCPServer` construction |
+| Client interaction | no `Context`, no elicitation, no progress, no `list_changed` | no `Context` parameter in any tool signature |
+
+Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
+SEP-1036, sampling-with-tools SEP-1577, experimental tasks SEP-1686, JSON Schema
+2020-12 SEP-1613) and `2026-07-28` changelog (stateless core SEP-2567, multi
+round-trip requests SEP-2322, cache hints SEP-2549, extensions SEP-2133, header
+routing SEP-2243, deprecations SEP-2577).
+
+---
+
+## A. Metadata and discoverability — cheap, no behavior change
+
+### A1. Server version and instructions
+`MCPServer("ms-access", lifespan=lifespan)` reports `serverInfo.version = ""`.
+Passing `version=__version__` and a short `instructions=` string gives clients a
+human-readable orientation of the tool surface ("read-only by default, write tools
+require `confirm=true`").
+
+SDK: `MCPServer(name, title=..., description=..., instructions=..., website_url=..., icons=..., version=...)`.
+
+### A2. Tool annotations
+`mcp.add_tool` accepts `annotations=ToolAnnotations(...)` with
+`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`, `title`.
+The codebase already splits read tools from write tools with a `confirm` gate
+(`mcp_tools/core.py` module docstring), so the hints can be derived mechanically
+from the existing registry instead of hand-maintained.
+
+Value: clients can auto-approve read-only introspection calls and hold destructive
+DDL/VBA/macro tools for explicit approval.
+
+### A3. Icons
+`2025-11-25` added icon metadata for tools, resources, resource templates and
+prompts. `add_tool(icons=[Icon(src=..., mime_type=..., sizes=...)])`, `Prompt(icons=...)`,
+`MCPServer(icons=...)`.
+
+### A4. Titles
+`add_tool(title=...)` and `Prompt(title=...)` — separate from the machine name, which
+this project treats as a contract (verbatim oracle names). No renaming, just a
+display label.
+
+---
+
+## B. Structured results
+
+### B1. `structuredContent` on the result envelope
+Every tool funnels through `to_mcp_result()` (`mcp_tools/core.py:33`), which
+currently emits a single `TextContent` holding `json.dumps(result)`. Adding
+`structured_content=result` to that `CallToolResult` gives clients a parsed
+payload without changing the text block, so nothing regresses for text-only clients.
+
+### B2. `outputSchema` via typed returns
+`add_tool(structured_output=True)` (or a typed return annotation) makes the SDK
+publish a JSON Schema and structured output for the tool. Costs a decision on the
+shared envelope: either one schema for the `{success, data, rowcount}` shape, or
+per-tool schemas for the 21 core tools.
+
+---
+
+## C. Client interaction (new in `2025-11-25` and `2026-07-28`)
+
+### C1. Elicitation for the `confirm` gate — highest value
+Write tools currently require the caller to pass `confirm=true`. With
+`ctx.elicit()` the server asks the user directly: "Apply these DDL changes to
+`<db>`?" and the client answers. Elicitation has a stdio back-channel, so this
+works for a local server.
+
+SDK: inject `ctx: Context` into a tool; `await ctx.elicit(message=..., schema=...)`.
+`Context.elicit`, `Context.elicit_url`, `Context.input_responses` all exist in 2.3.0.
+
+This replaces a protocol-level convention with a first-class one, and it is the
+closest fit to the existing destructive-op gates.
+
+### C2. URL-mode elicitation for linked databases
+`2025-11-25` added URL-mode elicitation (SEP-1036) for flows that must leave the
+client — e.g. authorizing the MySQL/PostgreSQL side of a migration
+(`backends/migration/`). `ctx.elicit_url(...)`.
+
+### C3. Multi round-trip requests (MRTR, `2026-07-28`)
+SEP-2322 introduces `InputRequiredResult` / `inputRequests` so a server can pause
+a tool call and resume it after the client supplies input. The SDK exposes
+`Resolve(fn)` and `Elicit(message, schema)` for this. Candidate flows: the
+migration upload wizard, and the documentation pipeline when a required field is
+missing.
+
+### C4. Progress notifications
+`ctx.report_progress(...)` for long operations (xlsx export, backup/session save,
+documentation generation). This is the practical replacement for the removed
+experimental tasks API (see E1) until the tasks extension ships.
+
+### C5. `list_changed` notifications
+`ctx.notify_tools_changed()` / `notify_prompts_changed()` — the server builds
+per-profile tool sets, so a client that cached the tool list should be told when
+the surface changes.
+
+---
+
+## D. Resources — the biggest unused surface
+
+The server exposes zero MCP resources. A read-only Access database is a natural
+resource, and resources are the surface that supports caching, templating and
+subscription.
+
+### D1. Static and templated resources
+`access://db/{db_id}/tables/{table_name}` as resource templates, so a client can
+read schema and previews without spending tool calls.
+
+### D2. Live values and subscriptions
+`ctx.read_resource(...)`, `notify_resource_updated(...)` for a table whose
+contents change underneath the client.
+
+---
+
+## E. Long-running work — blocked upstream
+
+### E1. Tasks: not adoptable yet
+The experimental tasks API was **removed** in SDK 2.0 (it was `mcp.*.experimental`;
+`mcp.server.experimental` no longer exists in 2.3.0). Tasks now live in the
+`io.modelcontextprotocol/tasks` extension (SEP-2663, `tasks/get`, `tasks/update`,
+`tasks/cancel`), and the Python SDK 2.3.0 does **not** implement it.
+
+Action: do not design against tasks yet. Track the extension, and use C4
+(progress notifications) meanwhile.
+
+---
+
+## F. Protocol modernization
+
+### F1. `server/discover` and `2026-07-28`
+The SDK serves both revisions from one server: `2025-11-25` through the
+`initialize` handshake and `2026-07-28` through the `server/discover` probe. Our
+clients currently negotiate `2025-11-25`. Worth an explicit compatibility check
+that both paths behave identically for a stdio leaf server.
+
+### F2. `resultType` on results
+`2026-07-28` requires a `resultType` discriminator on results; the SDK emits it
+automatically (`CallToolResult.result_type` defaults to `"complete"`). No work
+beyond verifying that older clients ignore it.
+
+### F3. Cache hints
+SEP-2549 adds `ttlMs` / `cacheScope` to list and read results
+(`MCPServer(cache_hints=...)`). Low value for a local stdio server whose data
+changes per query; worth it only if a client starts caching aggressively.
+
+### F4. Extensions framework
+SEP-2133 lets a server publish a named bundle of methods. Useful only if another
+MCP server needs to consume this one; not for a leaf server.
+
+---
+
+## G. Deprecated — do not adopt
+
+| Feature | Status | Note |
+|---|---|---|
+| Sampling | Deprecated in `2026-07-28` (SEP-2577) | Even the tool-calling variant added in `2025-11-25` (SEP-1577) is on the way out; call LLM providers directly instead. |
+| Roots | Deprecated in `2026-07-28` (SEP-2577) | Not used today; keep it that way. |
+| Logging (`logging/setLevel`) | Deprecated in `2026-07-28` (SEP-2577) | Keep logging to stderr — the server deliberately avoids stdout. |
+| Protocol-level sessions / `Mcp-Session-Id` | Removed in `2026-07-28` (SEP-2567) | HTTP-only concern; the stdio server never used it. Its own state must live behind server-minted handles, which is how the session registry already works. |
+| Experimental tasks API | Removed in SDK 2.0 | See E1. |
+
+---
+
+## H. Applied in the SDK 2.x migration
+
+| Change | Where |
+|---|---|
+| `FastMCP` → `MCPServer`, `mcp.server.fastmcp` → `mcp.server.mcpserver` | 10 modules under `src/ms_access_mcp/` |
+| `mcp.server.fastmcp.prompts` → `mcp.server.mcpserver.prompts` | `mcp_tools/prompts.py:8-9` |
+| `CallToolResult(isError=...)` → `is_error=...` (Python attribute; the JSON-RPC wire field stays `isError`) | `mcp_tools/core.py:50` and 14 test modules |
+| `mcp.server.fastmcp` now raises `ModuleNotFoundError` by design | `mcp/server/fastmcp.py` in 2.3.0 |
+
+Not changed, verified as compatible: `add_tool(fn, name=, description=)`,
+`add_prompt(Prompt(...))`, `lifespan=`, `run()` with the stdio transport, and
+returning a `CallToolResult` from a tool function.
