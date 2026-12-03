@@ -38,6 +38,10 @@ class OdbcAdapter:
     CAN_READ = True
     CAN_WRITE = True
     CAN_INTROSPECT = True
+    # Declares that ``connect`` accepts ``readonly`` so a read-only session can open the
+    # driver handle in read-only access mode. Backends without this flag keep their
+    # existing connect signature and call shape unchanged.
+    SUPPORTS_READONLY_CONNECT = True
 
     def __init__(self, db_path: str) -> None:
         """Initialize an ODBC adapter for the specified database path."""
@@ -56,13 +60,22 @@ class OdbcAdapter:
         conn_str_parts.append("DRIVER={Microsoft Access Driver (*.mdb, *.accdb)}")
         return ";".join(conn_str_parts)
 
-    def connect(self, db_path: str | None = None, password: str = "") -> None:
-        """Open an ODBC connection to the Access database."""
+    def connect(self, db_path: str | None = None, password: str = "", readonly: bool = False) -> None:
+        """Open an ODBC connection to the Access database.
+
+        ``readonly=True`` opens the driver handle in read-only access mode (pyodbc's
+        ``readonly`` sets SQL_ATTR_ACCESS_MODE), so a read-only session cannot write
+        even if a statement slips past the application-level guard. A writable session
+        keeps the previous call exactly: no ``readonly`` argument is passed.
+        """
         target = db_path if db_path is not None else self._db_path
         conn_str = self._connection_string(target, password)
+        connect_kwargs: dict[str, Any] = {}
+        if readonly:
+            connect_kwargs["readonly"] = True
 
         try:
-            self._conn = pyodbc.connect(conn_str)
+            self._conn = pyodbc.connect(conn_str, **connect_kwargs)
             self._connected = True
             # Record the open target and credential so the inspection-only read-only
             # open can reuse exactly what the session opened, without re-resolving.

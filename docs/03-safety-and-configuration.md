@@ -40,6 +40,14 @@ Four layered gates, each checked before a write executes (contract shapes in
 4. **VBA/macro opt-in** — environment flag, default off
    (`application/automation.py:68-76`).
 
+Read-only sessions also refuse writes that arrive as SQL text. `query_data` and
+`analyze_query` (when it executes) accept only a read query — a statement that
+starts with `SELECT` (not `SELECT ... INTO`), `TRANSFORM`, or `PARAMETERS ...;`
+followed by one of those — and reject anything else before it reaches the
+database with `Only SELECT queries are allowed on a read-only connection`
+(`application/sql_builder.py` `is_read_query`). Read-only ODBC sessions also open
+the driver handle with `readonly=True` (`backends/odbc.py`).
+
 Honest boundaries of the model:
 
 - Free **SQL text cannot be scrubbed** of credentials; compensated by the

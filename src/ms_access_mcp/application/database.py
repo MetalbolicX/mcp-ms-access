@@ -35,6 +35,11 @@ from .db_admin import set_database_property as _set_db_prop
 from .db_analysis import generate_sql as _gen_sql
 from .db_analysis import get_er_diagram as _get_er
 from .db_export import export_data as _export_data
+from .sql_builder import is_read_query
+
+# Refusal message for a non-read statement on a read-only session (S10). The text is
+# part of the tool contract: callers match it verbatim, so it must not drift.
+READ_ONLY_QUERY_ERROR = "Only SELECT queries are allowed on a read-only connection"
 
 # =============================================================================
 # Result Envelopes — re-exported from the shared kernel (errors module)
@@ -174,12 +179,17 @@ class DatabaseUseCases:
 
             # Rung 1 retry: if lock signature + stale .ldb exists, retry up to 3x
             lock_file = _get_lock_file(db_path)
+            # A read-only session must not hold a writable driver handle. Only backends
+            # that declare support receive the extra keyword, so every other backend's
+            # connect call stays byte-identical.
+            connect_kwargs: dict[str, Any] = {}
+            if password:
+                connect_kwargs["password"] = password
+            if getattr(self._adapter, "SUPPORTS_READONLY_CONNECT", False):
+                connect_kwargs["readonly"] = self._policy.readonly
             for attempt in range(4):  # 1 initial + 3 retries
                 try:
-                    if password:
-                        self._adapter.connect(db_path, password=password)
-                    else:
-                        self._adapter.connect(db_path)
+                    self._adapter.connect(db_path, **connect_kwargs)
                     break  # connected successfully
                 except Exception as conn_err:  # noqa: PERF203 — retry loop is intentional
                     error_msg = str(conn_err).lower()
@@ -594,7 +604,14 @@ class DatabaseUseCases:
             Ok with rows and rowcount, or Err. A backend ``QueryResult`` that
             reports ``success=False`` is propagated as ``Err`` with a sanitized
             message, never as a successful empty ``Ok``.
+
+        A read-only session only accepts read statements: anything else is rejected
+        with ``READ_ONLY_QUERY_ERROR`` before the adapter is asked to run anything, so
+        a write-shaped statement can never execute (even provisionally) in-session.
+        Writable sessions are unchanged.
         """
+        if self._policy.readonly and not is_read_query(sql):
+            return _err(READ_ONLY_QUERY_ERROR)
         adapter = self._get_adapter(connection_name)
         if adapter is None:
             return _err("Not connected")
