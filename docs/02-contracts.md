@@ -178,7 +178,9 @@ Policy:
 - **Worst case.** A tool is labelled by the most dangerous behavior reachable
   on any argument path or side effect. So `export_data`, `generate_sql` and
   `versioning_export_*` are `OVERWRITE` (they truncate their output file);
-  `open_form`/`close_form` are `DESTRUCTIVE` (form event code may write);
+  `open_form`/`close_form` are `DESTRUCTIVE` (form event code may write; they
+  open their session read-only, so startup and form event code are disabled on
+  that open, and the label stays as the conservative worst case);
   `documentation_inspect` is `ADDITIVE` (scratch copy with
   `include_app_logic=True`); `maintenance_backup` is `DESTRUCTIVE` (prunes old
   backups).

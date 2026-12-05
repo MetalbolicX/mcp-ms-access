@@ -57,8 +57,12 @@ with `ACCESS_MCP_BACKEND=com`, the core tools, CLI commands run without
 before, startup code included. Automation, versioning and maintenance tools
 declare their own read intent (`com_read_only`) to the session registry, and a
 declared intent always wins over the session's `readonly` flag
-(`backends/access/__init__.py`). An adapter that force-disabled a reused Access
-instance restores the instance's previous value before a writable open.
+(`backends/access/__init__.py`). Every open starts a private Access instance
+(`DispatchEx`) that is never shared with another session, so a read-only open's
+setting cannot carry into a later write. `open_form` and `close_form` open their
+session read-only, so neither startup code nor the form's own event code runs
+when they open the database. A reconnect keeps the same read intent as the
+first open, including the read-only ODBC handle.
 
 SQL text arriving at a read query may start with a BOM, a zero-width space or
 NUL; these are skipped before the statement is classified.
@@ -82,6 +86,16 @@ user's own entries (`application/trusted_locations.py`, port
 - **Read surface** — `maintenance trusted-locations list|check` on the CLI and
   `maintenance_trusted_locations_list|check` over MCP. `list` reads HKCU, HKLM,
   and both policy hives; `check` answers `is_trusted` plus the matching entry.
+- **Matching follows Office.** A UNC path (`\\server\share` or `//server/share`)
+  or, on Windows, a mapped network drive is a network location and matches only
+  when `AllowNetworkLocations` is on; a policy value overrides the user's.
+  `%VAR%` in a stored path is expanded only when the value is `REG_EXPAND_SZ`;
+  a `REG_SZ` path is taken literally, as Office does. Flags such as
+  `AllowSubfolders` are on only for a non-zero number (`"0"`, `"false"` and
+  empty strings are off). A path ending in an Access file suffix (`.accdb`,
+  `.mdb`, `.accde`, `.mde`, `.accdr`, `.laccdb`, `.ldb`) is checked by its folder
+  even before the file exists. A registry read error is reported as `Error:`
+  (exit `1`), never a traceback.
 - **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
   MCP tool exists, and both require `--yes` (exit `2` without it, before any
   registry access). Writes and deletes are limited to HKCU; HKLM and policy
@@ -96,7 +110,12 @@ user's own entries (`application/trusted_locations.py`, port
   error asking for `remove` first.
 - **`remove` guards** — only this user's entry for exactly that folder is
   deleted, and only when its `Description` is `ms-access-mcp`; other entries
-  need `--force`. No entry is a no-op that says so.
+  need `--force`. No entry is a no-op that says so. `remove` expands `%VAR%`
+  and resolves junctions the same way `add` does, so an entry added through an
+  alias can be removed through it.
+- **`add` verifies its write** — it re-reads `LocationN` after writing; if
+  another writer took the key, it moves to the next free key (at most three
+  attempts) and never reports success for an entry it could not confirm.
 
 > **Security note:** Trusting a folder lets any code in files there run
 > without a prompt. That is why `add` and `remove` are CLI-only: an MCP agent
