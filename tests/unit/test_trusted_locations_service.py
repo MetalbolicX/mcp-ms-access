@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from ms_access_mcp.application.trusted_locations import detect_office_version
+from ms_access_mcp.backends.office_registry import ExpandableStr
 from ms_access_mcp.errors import Err, Ok
 from tests.helpers.fake_registry import FakeRegistry
 
@@ -72,6 +73,48 @@ class TestWinRegistry:
         with pytest.raises(ValueError, match="only HKCU"):
             WinRegistry().delete_key(hive, "Software\\ms-access-mcp-test")
 
+    def test_scratch_key_round_trip_and_expandable_kind(self):
+        """S8: write/read str and int, report REG_EXPAND_SZ as ExpandableStr, then delete."""
+        import uuid
+        import winreg
+
+        from ms_access_mcp.backends.office_registry import ExpandableStr, WinRegistry
+
+        reg = WinRegistry()
+        parent = "Software\\ms-access-mcp-test"
+        key = f"{parent}\\{uuid.uuid4().hex}"
+        try:
+            reg.write_values("HKCU", key, {"Path": "C:\\Temp\\db", "Count": 7})
+
+            values = reg.values("HKCU", key)
+            assert values is not None
+            assert values == {"Path": "C:\\Temp\\db", "Count": 7}
+            assert isinstance(values["Path"], str)
+            assert not isinstance(values["Path"], ExpandableStr)
+            assert isinstance(values["Count"], int)
+            assert reg.subkeys("HKCU", key) == []
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE) as handle:
+                winreg.SetValueEx(handle, "Expandable", 0, winreg.REG_EXPAND_SZ, "%APPDATA%\\db")
+
+            values = reg.values("HKCU", key)
+            assert values is not None
+            assert isinstance(values["Expandable"], ExpandableStr)
+            assert values["Expandable"] == "%APPDATA%\\db"
+
+            reg.delete_key("HKCU", key)
+            assert reg.values("HKCU", key) is None
+            assert reg.subkeys("HKCU", key) is None
+        finally:
+            try:
+                reg.delete_key("HKCU", key)
+            except FileNotFoundError:
+                pass
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, parent)
+            except OSError:
+                pass  # already gone, or another test still holds a key below it
+
 
 TL = "Software\\Microsoft\\Office\\16.0\\Access\\Security\\Trusted Locations"
 POLICY_TL = "Software\\Policies\\Microsoft\\Office\\16.0\\Access\\Security\\Trusted Locations"
@@ -84,6 +127,12 @@ def _registry() -> FakeRegistry:
     return reg
 
 
+def _check(reg, path, **kwargs):
+    from ms_access_mcp.application.trusted_locations import check_path
+
+    return check_path(reg, path, **kwargs)
+
+
 class TestListLocations:
     """S3: every hive's locations plus network and policy flags."""
 
@@ -92,8 +141,9 @@ class TestListLocations:
 
         monkeypatch.setenv("APPDATA", "C:\\Users\\me\\AppData\\Roaming")
         reg = _registry()
+        # S2: only a REG_EXPAND_SZ value (ExpandableStr) has its %VAR% expanded.
         reg.add_key("HKCU", f"{TL}\\Location0", {
-            "Path": "%APPDATA%\\Microsoft\\Templates\\", "AllowSubfolders": 1,
+            "Path": ExpandableStr("%APPDATA%\\Microsoft\\Templates\\"), "AllowSubfolders": 1,
             "Description": "Templates", "Date": "1/2/2026 3:04 PM",
         })
         reg.add_key("HKLM", f"{TL}\\Location1", {"Path": "C:\\Program Files\\Office\\ACCWIZ\\"})
@@ -143,10 +193,8 @@ class TestCheckPath:
     """S4: exact folder, parent with subfolders, case/slash/8.3-insensitive, policy-aware."""
 
     def _check(self, reg, path, long_path=None):
-        from ms_access_mcp.application.trusted_locations import check_path
-
         kwargs = {"long_path": long_path} if long_path else {}
-        return check_path(reg, path, **kwargs)
+        return _check(reg, path, **kwargs)
 
     def test_exact_folder_is_trusted_ignoring_case_and_slash(self):
         reg = _registry()
@@ -584,3 +632,226 @@ class TestPreserveListAfterPolicyRefactor:
              "description": "", "date": ""},
         ]
         assert data["user_locations_disabled"] is False
+
+
+def _drive_type_of(kind: int):
+    """Injectable drive-type probe so tests never depend on the host's real drives."""
+
+    def probe(_path: str) -> int:
+        return kind
+
+    return probe
+
+
+class TestNetworkGate:
+    """S1: a UNC location (either slash style) or a remote drive is a network location."""
+
+    @pytest.mark.parametrize("stored", ["\\\\server\\share\\db", "//server/share/db"])
+    def test_unc_location_needs_allow_network(self, stored):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": stored})
+
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is False
+
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": 1})
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is True
+
+    def test_remote_drive_needs_allow_network(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "R:\\Shared\\db"})
+        remote = _drive_type_of(4)  # DRIVE_REMOTE
+
+        assert _check(reg, "R:\\Shared\\db", drive_type=remote).data["is_trusted"] is False
+
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": 1})
+        assert _check(reg, "R:\\Shared\\db", drive_type=remote).data["is_trusted"] is True
+
+    def test_local_drive_is_trusted(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "R:\\Shared\\db"})
+
+        assert _check(reg, "R:\\Shared\\db", drive_type=_drive_type_of(3)).data["is_trusted"] is True
+
+    def test_unreadable_drive_type_counts_as_local(self):
+        def probe(_path):
+            raise OSError("drive type unavailable")
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "R:\\Shared\\db"})
+
+        assert _check(reg, "R:\\Shared\\db", drive_type=probe).data["is_trusted"] is True
+
+
+class TestExpandablePathKind:
+    """S2: only a REG_EXPAND_SZ Path is expanded; a REG_SZ Path is used literally."""
+
+    APPDATA = "C:\\Users\\me\\AppData\\Roaming"
+    FOLDER = "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Templates"
+
+    def test_reg_sz_path_is_listed_literally(self, monkeypatch):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        monkeypatch.setenv("APPDATA", self.APPDATA)
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "%APPDATA%\\Microsoft\\Templates\\"})
+
+        assert list_locations(reg).data["locations"][0]["path"] == "%APPDATA%\\Microsoft\\Templates\\"
+
+    def test_expandable_path_is_listed_expanded(self, monkeypatch):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        monkeypatch.setenv("APPDATA", self.APPDATA)
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": ExpandableStr("%APPDATA%\\Microsoft\\Templates\\")})
+
+        assert list_locations(reg).data["locations"][0]["path"] == self.FOLDER + "\\"
+
+    def test_reg_sz_path_does_not_match_the_expanded_folder(self, monkeypatch):
+        monkeypatch.setenv("APPDATA", self.APPDATA)
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "%APPDATA%\\Microsoft\\Templates"})
+
+        assert _check(reg, self.FOLDER).data["is_trusted"] is False
+
+    def test_expandable_path_matches_the_expanded_folder(self, monkeypatch):
+        monkeypatch.setenv("APPDATA", self.APPDATA)
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": ExpandableStr("%APPDATA%\\Microsoft\\Templates")})
+
+        data = _check(reg, self.FOLDER).data
+        assert data["is_trusted"] is True
+        assert data["match"]["key"] == "Location0"
+
+
+class TestFlagValues:
+    """S3: a flag is on only for a non-zero integer or a string that parses as one."""
+
+    @pytest.mark.parametrize("stored", [0, "0", " 0 ", "false", "", "off"])
+    def test_off_values(self, stored):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": stored})
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "\\\\server\\share\\db"})
+
+        assert list_locations(reg).data["allow_network_locations"] is False
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is False
+
+    @pytest.mark.parametrize("stored", [1, 2, "1", " 1 "])
+    def test_on_values(self, stored):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": stored})
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "\\\\server\\share\\db"})
+
+        assert list_locations(reg).data["allow_network_locations"] is True
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is True
+
+    def test_string_zero_policy_flag_keeps_user_locations(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": "0"})
+
+        data = _check(reg, "D:\\JMS\\db").data
+        assert data["user_locations_disabled"] is False
+        assert data["is_trusted"] is True
+
+
+class TestFileSuffixDetection:
+    """S4: an Access file suffix means "check the parent folder", even when the file is missing."""
+
+    @pytest.mark.parametrize(
+        "name", ["New.accdb", "New.ACCDB", "old.mdb", "x.accde", "y.mde", "z.accdr", "w.laccdb", "v.ldb"]
+    )
+    def test_missing_access_file_uses_its_folder(self, tmp_path, name):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": str(tmp_path)})
+
+        result = _check(reg, str(tmp_path / name))
+
+        assert result.data["is_trusted"] is True
+        assert result.data["path"] == str(tmp_path)
+
+    @pytest.mark.parametrize("name", ["notes.txt", "readme"])
+    def test_missing_other_file_is_treated_as_a_folder(self, tmp_path, name):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": str(tmp_path)})
+
+        result = _check(reg, str(tmp_path / name))
+
+        assert result.data["is_trusted"] is False
+        assert result.data["path"] == str(tmp_path / name)
+
+
+class TestFakeRegistryDeleteKey:
+    """S9: FakeRegistry.delete_key mirrors winreg.DeleteKey failures."""
+
+    def test_missing_key_raises_file_not_found(self):
+        reg = FakeRegistry()
+
+        with pytest.raises(FileNotFoundError):
+            reg.delete_key("HKCU", f"{TL}\\Location0")
+
+        assert reg.deletes == []
+
+    def test_key_with_subkeys_raises_os_error(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0")
+        reg.add_key("HKCU", f"{TL}\\Location0\\Nested")
+
+        with pytest.raises(OSError):
+            reg.delete_key("HKCU", f"{TL}\\Location0")
+
+        assert reg.subkeys("HKCU", f"{TL}\\Location0") == ["Nested"]
+        assert reg.deletes == []
+
+    def test_existing_leaf_key_is_deleted(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+
+        reg.delete_key("HKCU", f"{TL}\\Location0")
+
+        assert reg.values("HKCU", f"{TL}\\Location0") is None
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+
+    def test_delete_outside_hkcu_refused(self):
+        with pytest.raises(ValueError, match="outside HKCU"):
+            FakeRegistry().delete_key("HKLM", f"{TL}\\Location0")
+
+
+class TestPolicyAndHivePrecedence:
+    """S10: a policy flag overrides the user flag, and HKLM/policy matches report their hive."""
+
+    def test_policy_zero_overrides_user_one(self):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": 1})
+        reg.add_key("HKCU", POLICY_TL, {"AllowNetworkLocations": 0})
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "\\\\server\\share\\db"})
+
+        data = _check(reg, "\\\\server\\share\\db").data
+
+        assert data["is_trusted"] is False
+        assert list_locations(reg).data["allow_network_locations"] is False
+
+    def test_hklm_location_matches_and_reports_hive(self):
+        reg = _registry()
+        reg.add_key("HKLM", f"{TL}\\Location1", {"Path": "C:\\Program Files\\Corp\\db"})
+
+        data = _check(reg, "C:\\Program Files\\Corp\\db").data
+
+        assert data["is_trusted"] is True
+        assert data["match"]["hive"] == "HKLM"
+        assert data["match"]["key"] == "Location1"
+
+    def test_policy_location_matches_and_reports_hive(self):
+        reg = _registry()
+        reg.add_key("HKLM", f"{POLICY_TL}\\Location2", {"Path": "D:\\Corp\\db"})
+
+        data = _check(reg, "D:\\Corp\\db").data
+
+        assert data["is_trusted"] is True
+        assert data["match"]["hive"] == "HKLM-policy"
+        assert data["match"]["key"] == "Location2"

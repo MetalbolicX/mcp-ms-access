@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..backends.office_registry import RegistryPort
+from ..backends.office_registry import ExpandableStr, RegistryPort
 from ..errors import Err, Ok, err, ok
 from ..safety import is_path_allowed
 
@@ -34,6 +34,10 @@ OFFICE_VERSIONS = ("16.0", "15.0", "14.0")
 _SECURITY = "Access\\Security\\Trusted Locations"
 _DESCRIPTION = "ms-access-mcp"
 _ENV_PATTERN = re.compile(r"%([^%]+)%")
+# Suffixes that name a database file, so the folder to check is its parent (S4).
+_ACCESS_SUFFIXES = frozenset({".accdb", ".mdb", ".accde", ".mde", ".accdr", ".laccdb", ".ldb"})
+# GetDriveTypeW answers: a drive mounted from a network share.
+DRIVE_REMOTE = 4
 
 
 def detect_office_version(registry: RegistryPort) -> Ok | Err:
@@ -65,9 +69,26 @@ def _sources(version: str) -> list[tuple[str, str, str]]:
 
 
 def _flag(values: dict[str, str | int] | None, name: str) -> bool | None:
+    """Registry flag: on for a non-zero integer or a string that parses as one (S3)."""
     if not values or name not in values:
         return None
-    return bool(values[name])
+    value = values[name]
+    if isinstance(value, str):
+        try:
+            return bool(int(value.strip()))
+        except ValueError:
+            return False
+    return bool(value)
+
+
+def _is_on(values: dict[str, str | int] | None, name: str) -> bool:
+    """Flag value read with :func:`_flag`, defaulting to off when the value is absent."""
+    return _flag(values, name) is True
+
+
+def _registry_path(value: str) -> str:
+    """Office expands ``%VAR%`` only in a ``REG_EXPAND_SZ`` value; ``REG_SZ`` is literal (S2)."""
+    return os.path.expandvars(value) if isinstance(value, ExpandableStr) else value
 
 
 def _read(registry: RegistryPort, version: str) -> dict[str, Any]:
@@ -83,13 +104,14 @@ def _read(registry: RegistryPort, version: str) -> dict[str, Any]:
             allow_network = network if label.endswith("-policy") else (allow_network or network)
         for name in registry.subkeys(hive, key) or []:
             values = registry.values(hive, f"{key}\\{name}") or {}
-            if not isinstance(values.get("Path"), str):
+            stored = values.get("Path")
+            if not isinstance(stored, str):
                 continue
             locations.append({
                 "hive": label,
                 "key": name,
-                "path": os.path.expandvars(str(values["Path"])),
-                "allow_subfolders": bool(values.get("AllowSubfolders", 0)),
+                "path": _registry_path(stored),
+                "allow_subfolders": _is_on(values, "AllowSubfolders"),
                 "description": str(values.get("Description", "")),
                 "date": str(values.get("Date", "")),
             })
@@ -122,23 +144,58 @@ def _windows_long_path(value: str) -> str:
     return buffer.value if 0 < length < len(buffer) else value
 
 
-def normalize(value: str, long_path: Callable[[str], str] = _windows_long_path) -> str:
+def normalize(
+    value: str,
+    long_path: Callable[[str], str] = _windows_long_path,
+    *,
+    expand: bool = True,
+) -> str:
     """Comparison key for a folder: long names, no trailing separator, case-folded."""
-    expanded = ntpath.normpath(long_path(os.path.expandvars(value)))
+    source = os.path.expandvars(value) if expand else value
+    expanded = ntpath.normpath(long_path(source))
     return ntpath.normcase(expanded).rstrip("\\")
 
 
 def _folder_of(path: str) -> str:
+    """Parent folder when *path* names a file, otherwise the path itself (S4)."""
     # An unreachable share raises instead of answering; treat it as a folder path.
     try:
         is_file = Path(path).is_file()
     except OSError:
         is_file = False
+    if not is_file:
+        is_file = ntpath.splitext(path)[1].casefold() in _ACCESS_SUFFIXES
     return str(Path(path).parent) if is_file else path
 
 
+def _drive_type(path: str) -> int:
+    """Windows drive type of *path*'s drive; ``0`` (unknown) when it cannot be read."""
+    if sys.platform != "win32":
+        return 0
+    drive = ntpath.splitdrive(ntpath.normpath(path))[0]
+    if not drive or _is_unc(drive):
+        return 0
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetDriveTypeW(drive + "\\"))
+    except Exception:  # noqa: BLE001 - any failure makes the drive count as local (S1)
+        return 0
+
+
+def _is_network(path: str, drive_type: Callable[[str], int] = _drive_type) -> bool:
+    """A UNC path, or a drive Windows reports as remote, is a network location (S1)."""
+    normalized = ntpath.normpath(path)
+    if _is_unc(normalized):
+        return True
+    try:
+        return drive_type(normalized) == DRIVE_REMOTE
+    except Exception:  # noqa: BLE001 - an unreadable drive type counts as local (S1)
+        return False
+
+
 def _matches(target: str, location: dict[str, Any], long_path: Callable[[str], str]) -> bool:
-    base = normalize(location["path"], long_path)
+    base = normalize(location["path"], long_path, expand=False)
     return target == base or (location["allow_subfolders"] and target.startswith(base + "\\"))
 
 
@@ -147,6 +204,7 @@ def check_path(
     path: str,
     *,
     long_path: Callable[[str], str] = _windows_long_path,
+    drive_type: Callable[[str], int] = _drive_type,
 ) -> Ok | Err:
     """Report whether *path* (or a file's folder) is inside a Trusted Location."""
     version = detect_office_version(registry)
@@ -157,7 +215,7 @@ def check_path(
     target = normalize(folder, long_path)
     match = None
     for location in state["locations"]:
-        if location["path"].startswith("\\\\") and not state["allow_network_locations"]:
+        if not state["allow_network_locations"] and _is_network(location["path"], drive_type):
             continue
         if _matches(target, location, long_path):
             match = location

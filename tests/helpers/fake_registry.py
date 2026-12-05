@@ -51,8 +51,15 @@ class FakeRegistry:
         self.writes.append((hive, key, dict(values)))
 
     def delete_key(self, hive: str, key: str) -> None:
+        """Delete a leaf key, mirroring ``winreg.DeleteKey`` (S9)."""
         if hive != "HKCU":
             raise ValueError(f"refusing to delete outside HKCU: {hive}")
-        del self._keys[self._id(hive, key)]
-        del self._names[self._id(hive, key)]
+        key_id = self._id(hive, key)
+        if key_id not in self._keys:
+            raise FileNotFoundError(f"no such registry key: {hive}\\{key}")
+        if self.subkeys(hive, key):
+            msg = f"registry key has subkeys: {hive}\\{key}"
+            raise OSError(msg)
+        del self._keys[key_id]
+        del self._names[key_id]
         self.deletes.append((hive, key))

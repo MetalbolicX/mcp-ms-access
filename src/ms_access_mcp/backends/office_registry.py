@@ -9,9 +9,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Protocol
 
-__all__ = ["RegistryPort", "WinRegistry"]
+__all__ = ["ExpandableStr", "RegistryPort", "WinRegistry"]
 
 _WRITABLE_HIVE = "HKCU"
+
+
+class ExpandableStr(str):
+    """A ``REG_EXPAND_SZ`` string: Office expands ``%VAR%`` only in values of this kind."""
+
+    __slots__ = ()
 
 
 class RegistryPort(Protocol):
@@ -72,8 +78,10 @@ class WinRegistry:
                 count = winreg.QueryInfoKey(handle)[1]
                 result: dict[str, str | int] = {}
                 for index in range(count):
-                    name, data, _kind = winreg.EnumValue(handle, index)
-                    if isinstance(data, (str, int)):
+                    name, data, kind = winreg.EnumValue(handle, index)
+                    if isinstance(data, str):
+                        result[name] = ExpandableStr(data) if kind == winreg.REG_EXPAND_SZ else data
+                    elif isinstance(data, int):
                         result[name] = data
                 return result
         except FileNotFoundError:
