@@ -44,13 +44,14 @@ class SessionRegistry:
         ``com_read_only`` is the calling tool's own read intent for the Access COM open.
         It is consumed here (it is not a ``DatabaseUseCases`` argument) and handed to the
         Access adapter through ``com_read_only_open``, because the shared backend opener
-        is unchanged for ODBC/DAO. When not supplied, the session ``readonly`` flag --
-        which ``ddl``/``analysis`` already forward from their tools -- is used instead.
-        The existing ``readonly`` flag keeps reaching ``DatabaseUseCases`` exactly as before.
+        is unchanged for ODBC/DAO. When not supplied, the constructed session's own
+        ``readonly`` policy is used instead, so the intent can never drift from the policy
+        the session actually applies. The existing ``readonly`` flag keeps reaching
+        ``DatabaseUseCases`` exactly as before.
         """
         session = DatabaseUseCases(**uc_kwargs)
         self.track(session)
-        intent = com_read_only if com_read_only is not None else uc_kwargs.get("readonly", True)
+        intent = com_read_only if com_read_only is not None else session.readonly
         try:
             from ..backends.access import com_read_only_open
 

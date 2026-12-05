@@ -105,3 +105,37 @@ def test_lazy_adapter_dao_connect_error_has_typed_message(monkeypatch) -> None:
     assert isinstance(result, Err)
     assert result.message.startswith("DAO operation failed:")
     assert "connect boom" in result.message
+
+
+def test_consumer_without_policy_keeps_todays_connect_call() -> None:
+    """S13 preserve: a consumer that declares no policy changes nothing.
+
+    Even an adapter that declares ``SUPPORTS_READONLY_CONNECT`` receives no keyword and
+    no COM intent when the use case holds no write policy, so today's call is unchanged.
+    """
+
+    class RecordingFake(DaoLikeFake):
+        SUPPORTS_READONLY_CONNECT = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.connect_kwargs: list[dict[str, object]] = []
+            self.intents: list[bool | None] = []
+
+        def connect(self, db_path: str | None = None, /, **kwargs: object) -> None:
+            from ms_access_mcp.backends.access import _com_open_read_only
+
+            self.connect_kwargs.append(dict(kwargs))
+            self.intents.append(_com_open_read_only.get())
+            super().connect(db_path)
+
+    adapter = RecordingFake()
+    consumer = LifecycleConsumer(adapter)
+
+    assert consumer._ensure_adapter() is None
+    adapter._connected = False
+    assert consumer._ensure_adapter() is None
+
+    assert adapter.connect_calls == 2
+    assert adapter.connect_kwargs == [{}, {}]
+    assert adapter.intents == [None, None]

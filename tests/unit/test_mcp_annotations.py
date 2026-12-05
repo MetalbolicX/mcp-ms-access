@@ -39,6 +39,63 @@ _EXPECTED_OPEN_WORLD = frozenset({
 _DESTRUCTIVE_TOKENS = frozenset({"delete", "drop", "remove", "unlink", "discard"})
 _DESTRUCTIVE_EXPLICIT = frozenset({"execute_raw_sql", "execute_sql_script", "run_macro"})
 
+# S11 guard: the exact closed set of tools that publish ``read_only_hint=true``. A tool
+# cannot gain or lose the hint without a deliberate change here, which is the review
+# signal that a read-only classification moved.
+_EXPECTED_READ_ONLY = frozenset({
+    "analyze_query",
+    "connect_access",
+    "disconnect_access",
+    "documentation_render",
+    "export_form_to_text",
+    "export_report_to_text",
+    "extract_schema",
+    "form_exists",
+    "get_control_event_procedures",
+    "get_control_properties",
+    "get_database_properties",
+    "get_database_statistics",
+    "get_er_diagram",
+    "get_form_controls",
+    "get_form_properties",
+    "get_form_section_properties",
+    "get_form_sections",
+    "get_forms",
+    "get_indexes",
+    "get_linked_tables",
+    "get_macro_properties",
+    "get_macros",
+    "get_migration_status",
+    "get_modules",
+    "get_object_metadata",
+    "get_queries",
+    "get_relationships",
+    "get_report_control_properties",
+    "get_report_controls",
+    "get_report_properties",
+    "get_report_section_properties",
+    "get_report_sections",
+    "get_reports",
+    "get_system_tables",
+    "get_table_schema",
+    "get_tables",
+    "get_vba_code",
+    "get_vba_projects",
+    "is_connected",
+    "list_connections",
+    "macro_exists",
+    "maintenance_dev_copy_status",
+    "maintenance_diagnose_environment",
+    "maintenance_trusted_locations_check",
+    "maintenance_trusted_locations_list",
+    "module_exists",
+    "query_data",
+    "report_exists",
+    "vba_get_procedure",
+    "vba_list_procedures",
+    "versioning_compare",
+})
+
 _PROFILE_MODULES = (core, automation, maintenance, versioning, ddl, analysis, migration)
 
 
@@ -143,6 +200,24 @@ class TestOpenWorld:
             f"unexpected open-world tools: {sorted(actual - _EXPECTED_OPEN_WORLD)}; "
             f"missing open-world tools: {sorted(_EXPECTED_OPEN_WORLD - actual)}"
         )
+
+
+class TestReadOnlyClosedSet:
+    """S11: the READ_ONLY classification is an exact, bidirectional closed set."""
+
+    def test_read_only_set_is_exactly_the_pinned_tools(self, full_tools):
+        actual = {
+            name for name, tool in full_tools.items() if _annotation_value(tool, "read_only_hint") is True
+        }
+        assert actual == set(_EXPECTED_READ_ONLY), (
+            f"tools that gained read_only_hint=true without a test change: "
+            f"{sorted(actual - _EXPECTED_READ_ONLY)}; "
+            f"tools that lost read_only_hint=true without a test change: "
+            f"{sorted(_EXPECTED_READ_ONLY - actual)}"
+        )
+
+    def test_pinned_read_only_names_all_exist(self, full_tools):
+        assert set(_EXPECTED_READ_ONLY) - set(full_tools) == set()
 
 
 class TestWireContract:

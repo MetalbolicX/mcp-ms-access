@@ -11,7 +11,7 @@ message are supplied as class attributes by each consumer.
 
 from __future__ import annotations
 
-from typing import Generic, Literal, TypeVar, cast
+from typing import Any, Generic, Literal, TypeVar, cast
 
 from ..safety import WritePolicy
 from .database import Err, _err
@@ -45,18 +45,25 @@ class AdapterLifecycle(Generic[_AdapterT]):
             disconnect()
 
     def _connect_adapter(self, adapter: _AdapterT) -> None:
-        """Connect with this use case's own read-only intent for the COM open.
+        """Connect with this use case's own read intent, exactly like the first open.
 
-        The intent is the use case's write policy, resolved before the adapter starts its
-        STA dispatcher; non-COM backends ignore it entirely. A consumer that declares no
-        policy reports no declared intent, which keeps today's connect path unchanged.
+        Mirrors ``DatabaseUseCases.open_database``: only an adapter that declares
+        ``SUPPORTS_READONLY_CONNECT`` (ODBC) receives ``readonly=<policy>``, so every
+        other backend's connect call stays byte-identical. The COM open always receives
+        the policy as its intent, resolved before the adapter starts its STA dispatcher;
+        non-COM backends ignore it entirely. A consumer that declares no policy reports
+        no declared intent and passes no keyword, which keeps today's connect path
+        unchanged.
         """
         from ..backends.access import com_read_only_open
 
         policy = getattr(self, "_policy", None)
         intent = bool(policy.readonly) if policy is not None else None
+        connect_kwargs: dict[str, Any] = {}
+        if policy is not None and getattr(adapter, "SUPPORTS_READONLY_CONNECT", False):
+            connect_kwargs["readonly"] = policy.readonly
         with com_read_only_open(intent):
-            adapter.connect(self._db_path)
+            adapter.connect(self._db_path, **connect_kwargs)
 
     def _ensure_adapter(self) -> Err | None:
         """Ensure the adapter is connected, creating it lazily if needed.
