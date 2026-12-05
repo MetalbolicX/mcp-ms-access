@@ -11,6 +11,8 @@ Behavior invariants:
   - Teardown uses existing dispatcher (adapter.disconnect() → dispatcher.shutdown())
   - set_vba_code / compile_vba / vba_replace_procedure wrapped in _trusted_locations_wrap
   - compile_vba starts the PID-scoped dialog-killer daemon and stops it before returning
+  - connect starts a private Access instance with DispatchEx (never Dispatch), so no
+    session can inherit another session's automation security (S12)
   - A read-only open sets AutomationSecurity=3 before OpenCurrentDatabase, so AutoExec
     macros and startup-form code never run inside a read tool (S11)
 """
@@ -122,9 +124,6 @@ class AccessAdapter:
         self._dispatcher = ComDispatcher()
         self._versioning = VersioningBackend(self._dispatcher)
         self._connected = False
-        # Automation security the reused Access instance had before this adapter
-        # force-disabled it (S11 leak guard). None until a read-only open remembers it.
-        self._prior_automation_security: int | None = None
 
     # ------------------------------------------------------------------ #
     # Connect / Disconnect (plan 002 — preserved verbatim)
@@ -133,11 +132,13 @@ class AccessAdapter:
     def connect(self, db_path: str | None = None, password: str = "") -> None:
         """Connect to Access.Application in hidden mode and open the database.
 
-        A read-only open (declared through :func:`com_read_only_open`) force-disables
-        automation security before the open, so AutoExec macros and startup-form code
-        cannot run inside a read tool; a writable open keeps today's call sequence. Any
-        level this adapter force-disabled on a reused instance is restored before a
-        writable open, so the setting never leaks.
+        The open starts a private instance (``DispatchEx``), so the adapter never
+        attaches to a running Access and no ``AutomationSecurity`` level can carry
+        between sessions (S12). A read-only open (declared through
+        :func:`com_read_only_open`) force-disables automation security before the open,
+        so AutoExec macros and startup-form code cannot run inside a read tool; a
+        writable open keeps today's call sequence and never touches
+        ``AutomationSecurity``.
         """
         target = db_path if db_path is not None else self._db_path
         # Resolved on the caller thread; the value is a plain bool inside ``_do``.
@@ -148,16 +149,11 @@ class AccessAdapter:
         def _do() -> None:
             import win32com.client  # type: ignore[import-not-found]
 
-            app = win32com.client.Dispatch("Access.Application")
+            # DispatchEx: a private instance per open, never an existing one (S12).
+            app = win32com.client.DispatchEx("Access.Application")
             app.Visible = False
             if read_only:
-                if self._prior_automation_security is None:
-                    self._prior_automation_security = int(app.AutomationSecurity)
                 app.AutomationSecurity = AUTOMATION_SECURITY_FORCE_DISABLE
-            elif self._prior_automation_security is not None:
-                # Reused instance: restore its own pre-force-disabled level (never an
-                # invented default) so a read-only open cannot leak into a writable one.
-                app.AutomationSecurity = self._prior_automation_security
             try:
                 app.OpenCurrentDatabase(target, False, password)
             except Exception:

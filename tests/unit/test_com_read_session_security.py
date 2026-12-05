@@ -7,13 +7,15 @@ location that lets AutoExec macros and startup-form VBA run during a *read* tool
 
 These tests pin, with an ordered-recording fake ``Access.Application``:
 
+* every open starts a *private* Access instance through ``DispatchEx`` and never
+  ``Dispatch``, so no ``AutomationSecurity`` level can carry into another session
+  (S12);
 * a read-only open sets ``AutomationSecurity = 3`` (msoAutomationSecurityForceDisable)
-  **before** ``OpenCurrentDatabase``;
-* a writable open on a fresh instance performs exactly today's call sequence
-  (``Visible = False`` then ``OpenCurrentDatabase``, no ``AutomationSecurity`` touch);
-* a read-only open followed by a writable open on a *reused* instance restores the
-  instance's own prior value before the writable open, so the force-disabled level
-  never leaks;
+  **before** ``OpenCurrentDatabase``, without reading any prior value;
+* a writable open performs exactly today's call sequence (``Visible = False`` then
+  ``OpenCurrentDatabase``, no ``AutomationSecurity`` access at all);
+* a second ``connect`` on the same adapter after ``disconnect`` starts a *new* private
+  instance, so the removed prior-value restore has nothing left to restore;
 * one real read tool (``get_forms``) and one real write tool (``run_macro``) prove
   through the public ``mcp_tools`` entry point that their own intent — not the
   session's ``readonly`` flag — reaches ``connect``;
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import sys
 import types
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -37,10 +40,21 @@ from ms_access_mcp.backends.access import AccessAdapter
 from ms_access_mcp.backends.dispatcher import ComDispatcher
 
 TARGET = "C:/dbs/test.accdb"
+APP_PROG_ID = "Access.Application"
 
-# Distinct marker for an ``AutomationSecurity`` read, so the recorded sequence shows
-# both the read of the instance's prior value and the write of a new level.
+# Distinct marker for an ``AutomationSecurity`` read, so a recorded sequence that
+# touches the instance's prior level stays visible. S12 removed that read: a private
+# instance per open has no prior level worth preserving.
 READ = "<read>"
+
+
+def _dispatch_tripwire(prog_id: str) -> Any:
+    """Fail the test if production code attaches to a running Access instance."""
+    msg = (
+        "S12: an Access open must start a private instance with "
+        f"DispatchEx({prog_id!r}); Dispatch would attach to a running instance"
+    )
+    raise AssertionError(msg)
 
 
 # -------------------------------------------------------------------------- #
@@ -177,22 +191,56 @@ class FakeDispatcher:
         pass
 
 
-@pytest.fixture
-def fake_com(monkeypatch):
-    """Install a fake ``win32com.client`` whose ``Dispatch`` returns one fake app.
+class _ComRig:
+    """Fake ``win32com`` backend: a fresh ``FakeAccessApp`` per ``DispatchEx`` call.
 
-    Returns the fake app, so tests can inspect the recorded call order.  Repeated
-    ``connect()`` calls return the *same* app object, which is the reused-instance
-    scenario the leak rule must survive.
+    Records the ``DispatchEx`` prog ids it served and the ``Dispatch`` prog ids it was
+    asked for. ``Dispatch`` is a tripwire: S12 forbids attaching to a running Access
+    instance, so a test that provokes one fails instead of silently reusing it.
     """
-    app = FakeAccessApp()
-    _install_fake_win32com(monkeypatch, lambda _prog_id: app)
-    monkeypatch.setattr(ComDispatcher, "_dismiss_access_dialogs", staticmethod(lambda: None))
-    return app
+
+    def __init__(self) -> None:
+        self.apps: list[FakeAccessApp] = []
+        self.dispatchex_calls: list[str] = []
+        self.dispatch_calls: list[str] = []
+
+    def install(self, monkeypatch) -> None:
+        """Install this rig as ``win32com.client`` for the current test."""
+        _install_fake_win32com(monkeypatch, self._dispatch_ex, self._dispatch)
+        monkeypatch.setattr(ComDispatcher, "_dismiss_access_dialogs", staticmethod(lambda: None))
+
+    def _dispatch_ex(self, prog_id: str) -> FakeAccessApp:
+        self.dispatchex_calls.append(prog_id)
+        app = FakeAccessApp()
+        self.apps.append(app)
+        return app
+
+    def _dispatch(self, prog_id: str) -> Any:
+        self.dispatch_calls.append(prog_id)
+        return _dispatch_tripwire(prog_id)
+
+    @property
+    def app(self) -> FakeAccessApp:
+        """The most recently started Access instance."""
+        assert self.apps, "no Access instance has been started"
+        return self.apps[-1]
 
 
-def _install_fake_win32com(monkeypatch, dispatch) -> None:
+@pytest.fixture
+def fake_com(monkeypatch) -> _ComRig:
+    """Install a fake ``win32com.client`` that starts one new fake app per open."""
+    rig = _ComRig()
+    rig.install(monkeypatch)
+    return rig
+
+
+def _install_fake_win32com(
+    monkeypatch,
+    dispatch_ex: Callable[[str], Any],
+    dispatch: Callable[[str], Any],
+) -> None:
     client = types.ModuleType("win32com.client")
+    client.__dict__["DispatchEx"] = dispatch_ex
     client.__dict__["Dispatch"] = dispatch
     win32com = types.ModuleType("win32com")
     win32com.__dict__["client"] = client
@@ -200,11 +248,10 @@ def _install_fake_win32com(monkeypatch, dispatch) -> None:
     monkeypatch.setitem(sys.modules, "win32com.client", client)
 
 
-def _make_adapter(app: FakeAccessApp, db_path: str = TARGET) -> AccessAdapter:
+def _make_adapter(db_path: str = TARGET) -> AccessAdapter:
     """A real ``AccessAdapter`` whose dispatcher runs ``_do`` synchronously."""
     adapter = AccessAdapter(db_path)
     adapter._dispatcher = FakeDispatcher()
-    adapter._dispatcher._access_app = None
     return adapter
 
 
@@ -224,43 +271,42 @@ class TestReadOnlyOpenOrdering:
     def test_read_only_open_force_disables_before_open(self, fake_com):
         from ms_access_mcp.backends.access import com_read_only_open
 
-        adapter = _make_adapter(fake_com)
+        adapter = _make_adapter()
 
         with com_read_only_open(True):
             adapter.connect()
 
-        assert fake_com.events == [
+        assert fake_com.app.events == [
             ("Visible", False),
-            ("AutomationSecurity", READ),
             ("AutomationSecurity", 3),
             ("OpenCurrentDatabase", TARGET),
         ]
-        assert _index_of(fake_com.events, ("AutomationSecurity", 3)) < _index_of(
-            fake_com.events, ("OpenCurrentDatabase", TARGET)
+        assert _index_of(fake_com.app.events, ("AutomationSecurity", 3)) < _index_of(
+            fake_com.app.events, ("OpenCurrentDatabase", TARGET)
         )
         assert adapter.connected is True
 
     def test_explicit_writable_intent_does_not_force_disable(self, fake_com):
         from ms_access_mcp.backends.access import com_read_only_open
 
-        adapter = _make_adapter(fake_com)
+        adapter = _make_adapter()
 
         with com_read_only_open(False):
             adapter.connect()
 
-        assert ("AutomationSecurity", 3) not in fake_com.events
+        assert ("AutomationSecurity", 3) not in fake_com.app.events
 
 
 class TestWritableOpenUnchanged:
-    """A fresh writable instance keeps exactly today's call sequence."""
+    """A writable instance keeps exactly today's call sequence."""
 
     def test_writable_open_on_a_fresh_instance_performs_todays_sequence(self, fake_com):
-        adapter = _make_adapter(fake_com)
+        adapter = _make_adapter()
 
         adapter.connect()
 
-        # Nothing declared and nothing remembered: no AutomationSecurity access at all.
-        assert fake_com.events == [
+        # No declared intent: no AutomationSecurity access at all.
+        assert fake_com.app.events == [
             ("Visible", False),
             ("OpenCurrentDatabase", TARGET),
         ]
@@ -270,73 +316,69 @@ class TestWritableOpenUnchanged:
     ):
         from ms_access_mcp.backends.access import com_read_only_open
 
-        adapter = _make_adapter(fake_com)
+        adapter = _make_adapter()
 
         with com_read_only_open(False):
             adapter.connect()
 
-        assert fake_com.events == [
+        assert fake_com.app.events == [
             ("Visible", False),
             ("OpenCurrentDatabase", TARGET),
         ]
 
 
-class TestInstanceReuseLeak:
-    """A read-only open never leaks the force-disabled level into a writable open."""
+class TestPrivateInstancePerOpen:
+    """S12: every open starts a private instance, so no level can carry over."""
 
-    def test_reused_instance_restores_prior_value_before_a_writable_open(self, fake_com):
+    def test_connect_starts_a_private_instance_with_dispatchex(self, fake_com):
+        adapter = _make_adapter()
+
+        adapter.connect()
+
+        assert fake_com.dispatchex_calls == [APP_PROG_ID]
+        assert fake_com.dispatch_calls == []
+        assert adapter.connected is True
+
+    def test_second_connect_after_disconnect_starts_a_new_instance(self, fake_com):
         from ms_access_mcp.backends.access import com_read_only_open
 
-        adapter = _make_adapter(fake_com)
+        adapter = _make_adapter()
         with com_read_only_open(True):
             adapter.connect()
-        first_open_end = len(fake_com.events)
+        adapter.disconnect()
 
-        with com_read_only_open(False):
-            adapter.connect()
+        adapter.connect()
 
-        second_segment = fake_com.events[first_open_end:]
-        assert second_segment == [
+        assert fake_com.dispatchex_calls == [APP_PROG_ID, APP_PROG_ID]
+        assert len(fake_com.apps) == 2
+        first_app, second_app = fake_com.apps
+        assert first_app is not second_app
+        assert first_app.events == [
             ("Visible", False),
-            ("AutomationSecurity", 2),
+            ("AutomationSecurity", 3),
             ("OpenCurrentDatabase", TARGET),
         ]
-        assert fake_com.AutomationSecurity == 2
+        # The writable reopen lands on a brand-new instance: nothing to restore, no
+        # prior-value read, and the first instance's force-disabled level is gone.
+        assert second_app.events == [
+            ("Visible", False),
+            ("OpenCurrentDatabase", TARGET),
+        ]
+        assert ("AutomationSecurity", READ) not in second_app.events
+        assert second_app.AutomationSecurity == 2  # untouched instance default
 
-    def test_restore_uses_the_instances_own_prior_value(self, fake_com):
+    def test_intent_scope_does_not_leak_into_a_later_session(self, monkeypatch):
         from ms_access_mcp.backends.access import com_read_only_open
 
-        # Low (1) is a legitimate environment default; the restore must not invent 2.
-        fake_com.AutomationSecurity = 1
-        fake_com.events.clear()
-        adapter = _make_adapter(fake_com)
-
+        first_rig = _ComRig()
+        first_rig.install(monkeypatch)
         with com_read_only_open(True):
-            adapter.connect()
-        first_open_end = len(fake_com.events)
-        with com_read_only_open(False):
-            adapter.connect()
+            _make_adapter().connect()
 
-        second_segment = fake_com.events[first_open_end:]
-        assert ("AutomationSecurity", 1) in second_segment
-        assert ("AutomationSecurity", 3) not in second_segment
-        assert _index_of(second_segment, ("AutomationSecurity", 1)) < _index_of(
-            second_segment, ("OpenCurrentDatabase", TARGET)
-        )
-        assert fake_com.AutomationSecurity == 1
-
-    def test_intent_scope_does_not_leak_into_a_later_session(self, fake_com, monkeypatch):
-        from ms_access_mcp.backends.access import com_read_only_open
-
-        adapter = _make_adapter(fake_com)
-        with com_read_only_open(True):
-            adapter.connect()
-
-        # A brand new instance (fresh Dispatch) with no declared intent stays untouched.
+        # An unrelated later session with no declared intent stays untouched.
         second_app = FakeAccessApp()
-        _install_fake_win32com(monkeypatch, lambda _prog_id: second_app)
-        second_adapter = _make_adapter(second_app)
-        second_adapter.connect()
+        _install_fake_win32com(monkeypatch, lambda _prog_id: second_app, _dispatch_tripwire)
+        _make_adapter().connect()
 
         assert second_app.events == [
             ("Visible", False),
@@ -353,7 +395,7 @@ def _install_session_backend(monkeypatch, tmp_path, app: FakeAccessApp) -> Acces
     """Point the tool session path at a real adapter wired to the fake COM app."""
     from ms_access_mcp.backends import BackendSelector
 
-    _install_fake_win32com(monkeypatch, lambda _prog_id: app)
+    _install_fake_win32com(monkeypatch, lambda _prog_id: app, _dispatch_tripwire)
     monkeypatch.setattr(ComDispatcher, "_dismiss_access_dialogs", staticmethod(lambda: None))
     monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
     monkeypatch.setenv("ACCESS_MCP_ENABLE_VBA_WRITES", "1")
@@ -380,9 +422,8 @@ class TestPublicToolIntent:
         assert _index_of(app.events, ("OpenCurrentDatabase", str(path))) > _index_of(
             app.events, ("AutomationSecurity", 3)
         )
-        assert app.events[:3] == [
+        assert app.events[:2] == [
             ("Visible", False),
-            ("AutomationSecurity", READ),
             ("AutomationSecurity", 3),
         ]
 
@@ -419,9 +460,8 @@ class TestCoreToolIntent:
         result = DatabaseUseCases(readonly=True, allowed_dirs=[tmp_path]).open_database(str(path))
 
         assert isinstance(result, Ok)
-        assert app.events[:3] == [
+        assert app.events[:2] == [
             ("Visible", False),
-            ("AutomationSecurity", READ),
             ("AutomationSecurity", 3),
         ]
         assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
@@ -490,9 +530,8 @@ class TestCoreToolIntent:
         result = connect_access(str(path))
 
         assert result.is_error is False
-        assert app.events[:3] == [
+        assert app.events[:2] == [
             ("Visible", False),
-            ("AutomationSecurity", READ),
             ("AutomationSecurity", 3),
         ]
         assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
@@ -513,9 +552,8 @@ class TestCoreToolIntent:
         result = get_tables(str(path))
 
         assert result.is_error is False
-        assert app.events[:3] == [
+        assert app.events[:2] == [
             ("Visible", False),
-            ("AutomationSecurity", READ),
             ("AutomationSecurity", 3),
         ]
         assert _index_of(app.events, ("AutomationSecurity", 3)) < _index_of(
