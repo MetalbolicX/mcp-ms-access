@@ -38,12 +38,22 @@ _ENV_PATTERN = re.compile(r"%([^%]+)%")
 _ACCESS_SUFFIXES = frozenset({".accdb", ".mdb", ".accde", ".mde", ".accdr", ".laccdb", ".ldb"})
 # GetDriveTypeW answers: a drive mounted from a network share.
 DRIVE_REMOTE = 4
+# A trusted-location write is re-read and retried this many times before it is refused (S6).
+_MAX_WRITE_ATTEMPTS = 3
 
 
 def detect_office_version(registry: RegistryPort) -> Ok | Err:
-    """Return the first Office version whose HKCU Access key exists."""
+    """Return the first Office version whose HKCU Access key exists.
+
+    A key that cannot be read is an ``Err`` naming it and the error, never an exception (S7).
+    """
     for version in OFFICE_VERSIONS:
-        if registry.subkeys("HKCU", f"Software\\Microsoft\\Office\\{version}\\Access") is not None:
+        probed = f"Software\\Microsoft\\Office\\{version}\\Access"
+        try:
+            found = registry.subkeys("HKCU", probed) is not None
+        except OSError as error:
+            return err(f"Microsoft Access settings unreadable: HKCU\\{probed} failed with {error}")
+        if found:
             return ok(data=version)
     return err(
         "Microsoft Access settings not found: no HKCU\\Software\\Microsoft\\Office\\<ver>\\Access "
@@ -325,6 +335,26 @@ def _next_free_key(registry: RegistryPort, key: str) -> str:
     return f"Location{index}"
 
 
+def _write_verified(
+    registry: RegistryPort,
+    key: str,
+    values: dict[str, str | int],
+) -> tuple[str | None, list[str]]:
+    """Write ``LocationN`` and re-read it, retrying while another writer holds the key (S6).
+
+    Returns the written key name, or ``None`` together with the names of every key tried.
+    """
+    tried: list[str] = []
+    for _attempt in range(_MAX_WRITE_ATTEMPTS):
+        name = _next_free_key(registry, key)
+        registry.write_values("HKCU", f"{key}\\{name}", values)
+        stored = registry.values("HKCU", f"{key}\\{name}") or {}
+        if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
+            return name, tried
+        tried.append(name)
+    return None, tried
+
+
 def add_location(
     registry: RegistryPort,
     path: str,
@@ -417,15 +447,20 @@ def add_location(
             f"AllowSubfolders={1 if existing_subfolders else 0}; remove it first to change it"
         )
 
-    name = _next_free_key(registry, key)
     values: dict[str, str | int] = {
         "Path": ntpath.normpath(expanded).rstrip("\\") + "\\",
         "AllowSubfolders": 1 if allow_subfolders else 0,
         "Description": _DESCRIPTION,
         "Date": _access_date(now()),
     }
-    registry.write_values("HKCU", f"{key}\\{name}", values)
-    return ok(data={"key": name, "path": values["Path"], "values": values, "created": True})
+    written, tried = _write_verified(registry, key, values)
+    if written is None:
+        attempted = ", ".join(tried)
+        return err(
+            f"Trusted Location refused: no verifiable entry for {path!r} after "
+            f"{_MAX_WRITE_ATTEMPTS} attempts (tried {attempted} under HKCU\\{key})"
+        )
+    return ok(data={"key": written, "path": values["Path"], "values": values, "created": True})
 
 
 def remove_location(
@@ -433,12 +468,16 @@ def remove_location(
     path: str,
     *,
     force: bool = False,
+    env: Mapping[str, str] | None = None,
     long_path: Callable[[str], str] = _windows_long_path,
 ) -> Ok | Err:
-    """Remove this user's Trusted Location for *path* (S6).
+    """Remove this user's Trusted Location for *path* (S5).
 
     Only an HKCU entry for exactly that folder is ever deleted, and only when it carries
-    this server's description unless *force* is set. HKLM and policy entries stay.
+    this server's description unless *force* is set. HKLM and policy entries stay. The
+    input is resolved like :func:`add_location` resolves it: ``%VAR%`` from *env* is
+    expanded, an existing junction/symlink is followed, and the result is normalized, so
+    a folder added through an alias can be removed through that same alias.
     """
     raw = (path or "").strip()
     if not raw:
@@ -447,7 +486,7 @@ def remove_location(
     if isinstance(version, Err):
         return version
 
-    target = normalize(raw, long_path)
+    target = _resolved_key(_expand_vars(raw, _environment(env)), long_path)
     key = user_key(version.data)
     for name, values in _hkcu_entries(registry, version.data):
         if normalize(str(values["Path"]), long_path) != target:

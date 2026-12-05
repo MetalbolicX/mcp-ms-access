@@ -121,7 +121,11 @@ POLICY_TL = "Software\\Policies\\Microsoft\\Office\\16.0\\Access\\Security\\Trus
 
 
 def _registry() -> FakeRegistry:
-    reg = FakeRegistry()
+    return _seed_office(FakeRegistry())
+
+
+def _seed_office(reg: FakeRegistry) -> FakeRegistry:
+    """Seed an Office 16.0 install with an empty HKCU Trusted Locations key."""
     reg.add_key("HKCU", f"{OFFICE}\\16.0\\Access")
     reg.add_key("HKCU", TL)
     return reg
@@ -278,10 +282,10 @@ def _add(reg, path, *, allowed, allow_subfolders=False, env=None, now=None):
     )
 
 
-def _rm(reg, path, *, force=False):
+def _rm(reg, path, *, force=False, env=None):
     from ms_access_mcp.application.trusted_locations import remove_location
 
-    return remove_location(reg, path, force=force, long_path=str)
+    return remove_location(reg, path, force=force, env=env, long_path=str)
 
 
 def _folder(tmp_path, name="proj"):
@@ -592,6 +596,21 @@ class TestAddLocationFollowsJunctions:
         assert isinstance(result, Ok)
         assert result.data["path"].casefold() == (str(real.resolve()) + "\\").casefold()
 
+    def test_folder_added_through_the_alias_is_removed_through_the_alias(self, tmp_path):
+        """S5: remove resolves the alias to the same folder add wrote."""
+        real = tmp_path / "db"
+        real.mkdir()
+        link = tmp_path / "alias"
+        self._junction(link, real)
+        reg = _registry()
+        assert isinstance(_add(reg, str(link), allowed=[tmp_path]), Ok)
+
+        result = _rm(reg, str(link))
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is True
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+
 
 class TestVerifierRegressions:
     """S5/S6 cases raised by the independent verification."""
@@ -855,3 +874,144 @@ class TestPolicyAndHivePrecedence:
         assert data["is_trusted"] is True
         assert data["match"]["hive"] == "HKLM-policy"
         assert data["match"]["key"] == "Location2"
+
+
+class TestRemoveResolvesInput:
+    """S5: remove expands %VAR% and follows links, exactly as add resolves its input."""
+
+    def test_environment_variable_input_finds_the_expanded_entry(self, tmp_path):
+        real = tmp_path / "db"
+        real.mkdir()
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": str(real) + "\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, "%MCP_TEST_ROOT%\\db", env={"MCP_TEST_ROOT": str(tmp_path)})
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is True
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+
+    def test_unexpanded_variable_input_does_not_match(self, tmp_path):
+        """Boundary: an unresolvable %VAR% is left as-is, so nothing is deleted."""
+        real = tmp_path / "db"
+        real.mkdir()
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": str(real) + "\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, "%MCP_TEST_MISSING%\\db", env={})
+
+        assert isinstance(result, Ok)
+        assert result.data["deleted"] is False
+        assert reg.deletes == []
+
+    def test_force_rule_still_applies_to_an_expanded_input(self, tmp_path):
+        real = tmp_path / "db"
+        real.mkdir()
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": str(real) + "\\", "Description": "Corp"})
+
+        refused = _rm(reg, "%MCP_TEST_ROOT%\\db", env={"MCP_TEST_ROOT": str(tmp_path)})
+        forced = _rm(reg, "%MCP_TEST_ROOT%\\db", env={"MCP_TEST_ROOT": str(tmp_path)}, force=True)
+
+        assert isinstance(refused, Err)
+        assert "--force" in refused.message
+        assert isinstance(forced, Ok)
+        assert reg.deletes == [("HKCU", f"{TL}\\Location0")]
+
+
+class RacingFakeRegistry(FakeRegistry):
+    """FakeRegistry where another writer can take a key right after our write (S6)."""
+
+    def __init__(self, collisions: int) -> None:
+        super().__init__()
+        self.remaining = collisions
+        self.taken: list[str] = []
+
+    def write_values(self, hive, key, values):
+        super().write_values(hive, key, values)
+        if self.remaining > 0:
+            self.remaining -= 1
+            self.taken.append(key)
+            super().write_values(hive, key, {"Path": "D:\\SomeoneElse\\", "Description": "other"})
+
+
+class TestAddVerifiesWrite:
+    """S6: an add is re-read, and a key taken by another writer is retried on the next one."""
+
+    def test_collision_then_success_on_the_next_key(self, tmp_path):
+        reg = _seed_office(RacingFakeRegistry(1))
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["created"] is True
+        assert result.data["key"] == "Location1"
+        assert reg.taken == [f"{TL}\\Location0"]
+        assert reg.values("HKCU", f"{TL}\\Location1")["Path"] == folder + "\\"
+
+    def test_three_collisions_fail_and_name_the_keys_tried(self, tmp_path):
+        reg = _seed_office(RacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        for name in ("Location0", "Location1", "Location2"):
+            assert name in result.message
+        assert "Location3" not in result.message
+        assert reg.taken == [f"{TL}\\Location{index}" for index in range(3)]
+
+    def test_clean_write_succeeds_on_the_first_key(self, tmp_path):
+        """PRESERVE: a plain, uncontended write still reports the first key and one write."""
+        reg = _registry()
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location0"
+        assert len(reg.writes) == 1
+
+
+class RaisingFakeRegistry(FakeRegistry):
+    """FakeRegistry whose Office keys cannot be read (S7)."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self.error = error
+
+    def subkeys(self, hive, key):
+        raise self.error
+
+
+class TestDetectOfficeVersionErrors:
+    """S7: an unreadable Office key is an Err naming the key and the error, never an exception."""
+
+    def test_permission_error_is_an_err(self):
+        result = detect_office_version(RaisingFakeRegistry(PermissionError("Access is denied")))
+
+        assert isinstance(result, Err)
+        assert "HKCU\\Software\\Microsoft\\Office\\16.0\\Access" in result.message
+        assert "Access is denied" in result.message
+
+    def test_other_os_error_is_an_err(self):
+        result = detect_office_version(RaisingFakeRegistry(OSError("The device is not ready")))
+
+        assert isinstance(result, Err)
+        assert "HKCU\\Software\\Microsoft\\Office\\16.0\\Access" in result.message
+        assert "The device is not ready" in result.message
+
+    def test_list_locations_reports_the_error_instead_of_raising(self):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        result = list_locations(RaisingFakeRegistry(PermissionError("Access is denied")))
+
+        assert isinstance(result, Err)
+        assert "Access is denied" in result.message
+
+    def test_missing_key_keeps_the_not_found_err(self):
+        """PRESERVE: a key that simply does not exist is still "not found"."""
+        result = detect_office_version(FakeRegistry())
+
+        assert isinstance(result, Err)
+        assert "not found" in result.message
