@@ -475,6 +475,32 @@ class TestAddLocationRefusals:
         assert reg.writes == []
         assert reg.deletes == []
 
+    def test_unexpanded_variable_refused(self, tmp_path):
+        """S2/F5: a %NAME% token that no environment provides is refused, not written literally."""
+        reg = _registry()
+
+        result = _add(reg, f"{tmp_path}\\%MCP_TEST_UNSET%\\db", allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "%MCP_TEST_UNSET%" in result.message
+        assert "environment variable" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
+    def test_literal_percent_folder_refused(self, tmp_path):
+        """S2/F5: an existing folder named like a token is still refused (Office shows it unavailable)."""
+        literal = tmp_path / "%NOPE%"
+        literal.mkdir()
+        reg = _registry()
+
+        result = _add(reg, str(literal), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "%NOPE%" in result.message
+        assert "environment variable" in result.message
+        assert reg.writes == []
+        assert reg.deletes == []
+
 
 class TestRemoveLocation:
     """S6: delete only the HKCU entry for that folder, and only when tagged."""
@@ -700,6 +726,18 @@ class TestNetworkGate:
 
         assert _check(reg, "R:\\Shared\\db", drive_type=probe).data["is_trusted"] is True
 
+    @pytest.mark.parametrize("prefix", [" ", "  ", "\t"])
+    def test_whitespace_prefixed_unc_is_still_gated(self, prefix):
+        """S1/F1: surrounding whitespace must not hide a UNC location from the network gate."""
+        stored = prefix + "\\\\server\\share"
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": stored})
+
+        assert _check(reg, stored).data["is_trusted"] is False
+
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": 1})
+        assert _check(reg, stored).data["is_trusted"] is True
+
 
 class TestExpandablePathKind:
     """S2: only a REG_EXPAND_SZ Path is expanded; a REG_SZ Path is used literally."""
@@ -745,7 +783,7 @@ class TestExpandablePathKind:
 class TestFlagValues:
     """S3: a flag is on only for a non-zero integer or a string that parses as one."""
 
-    @pytest.mark.parametrize("stored", [0, "0", " 0 ", "false", "", "off"])
+    @pytest.mark.parametrize("stored", [0, "0", " 0 ", "false", "", "off", "1_0", "\u0661", "1.5", "0x1"])
     def test_off_values(self, stored):
         from ms_access_mcp.application.trusted_locations import list_locations
 
@@ -756,7 +794,7 @@ class TestFlagValues:
         assert list_locations(reg).data["allow_network_locations"] is False
         assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is False
 
-    @pytest.mark.parametrize("stored", [1, 2, "1", " 1 "])
+    @pytest.mark.parametrize("stored", [1, 2, "1", " 1 ", "+1", "-1"])
     def test_on_values(self, stored):
         from ms_access_mcp.application.trusted_locations import list_locations
 
@@ -972,6 +1010,45 @@ class TestAddVerifiesWrite:
         assert result.data["key"] == "Location0"
         assert len(reg.writes) == 1
 
+    def test_lost_key_that_still_holds_the_path_is_named(self, tmp_path):
+        """S6/F3: a lost key that keeps our Path is reported, and never deleted."""
+        reg = _seed_office(DescriptionRacingFakeRegistry(1))
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location1"
+        assert result.data["already_trusted"] == ["Location0"]
+        assert reg.deletes == []
+        assert reg.values("HKCU", f"{TL}\\Location0")["Path"] == folder + "\\"
+
+    def test_all_attempts_lost_but_path_held_names_them_in_the_error(self, tmp_path):
+        """S6/F3: the Err names the keys that already trust the requested Path."""
+        reg = _seed_office(DescriptionRacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        for name in ("Location0", "Location1", "Location2"):
+            assert name in result.message
+        assert "still hold that Path" in result.message
+        assert reg.deletes == []
+
+
+class DescriptionRacingFakeRegistry(FakeRegistry):
+    """Another writer keeps our Path but replaces the Description (S6/F3)."""
+
+    def __init__(self, collisions: int) -> None:
+        super().__init__()
+        self.remaining = collisions
+
+    def write_values(self, hive, key, values):
+        super().write_values(hive, key, values)
+        if self.remaining > 0:
+            self.remaining -= 1
+            super().write_values(hive, key, {"Description": "other"})
+
 
 class RaisingFakeRegistry(FakeRegistry):
     """FakeRegistry whose Office keys cannot be read (S7)."""
@@ -1015,3 +1092,40 @@ class TestDetectOfficeVersionErrors:
 
         assert isinstance(result, Err)
         assert "not found" in result.message
+
+
+class RaisingValuesFakeRegistry(FakeRegistry):
+    """FakeRegistry whose Office Trusted Location values cannot be read (S7/F2)."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self.error = error
+
+    def values(self, hive, key):
+        if "Office" in key:
+            raise self.error
+        return super().values(hive, key)
+
+
+class TestUnreadableLocationValues:
+    """S7/F2: an unreadable location key is an Err naming it, never an exception."""
+
+    def test_list_reports_the_unreadable_key(self):
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _seed_office(RaisingValuesFakeRegistry(PermissionError("Access is denied")))
+
+        result = list_locations(reg)
+
+        assert isinstance(result, Err)
+        assert f"HKCU\\{TL}" in result.message
+        assert "Access is denied" in result.message
+
+    def test_check_reports_the_unreadable_key(self):
+        reg = _seed_office(RaisingValuesFakeRegistry(OSError("The network path was not found")))
+
+        result = _check(reg, "D:\\JMS\\db")
+
+        assert isinstance(result, Err)
+        assert f"HKCU\\{TL}" in result.message
+        assert "The network path was not found" in result.message

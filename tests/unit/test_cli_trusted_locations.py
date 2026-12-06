@@ -91,6 +91,24 @@ class TestList:
         assert "Office\\16.0\\Access" in out.err
         assert "Traceback" not in out.err
 
+    def test_unreadable_location_values_is_a_clean_error(self, fake, monkeypatch, capsys):
+        """S7/F2: an OSError while reading location values is ``Error:`` + exit 1, no traceback."""
+
+        def boom(hive, key):
+            raise PermissionError("Access is denied")
+
+        monkeypatch.setattr(fake, "values", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "list"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.err.startswith("Error: ")
+        assert "Access is denied" in out.err
+        assert "Trusted Locations" in out.err
+        assert "Traceback" not in out.err
+
     def test_off_windows_returns_error(self, wired, monkeypatch, capsys):
         monkeypatch.setattr(cli.sys, "platform", "linux")
 

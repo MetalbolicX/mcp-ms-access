@@ -14,7 +14,7 @@ import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..backends.office_registry import ExpandableStr, RegistryPort
 from ..errors import Err, Ok, err, ok
@@ -34,6 +34,8 @@ OFFICE_VERSIONS = ("16.0", "15.0", "14.0")
 _SECURITY = "Access\\Security\\Trusted Locations"
 _DESCRIPTION = "ms-access-mcp"
 _ENV_PATTERN = re.compile(r"%([^%]+)%")
+# A registry flag string is an ASCII decimal integer, optionally signed (S3).
+_FLAG_PATTERN = re.compile(r"[+-]?[0-9]+")
 # Suffixes that name a database file, so the folder to check is its parent (S4).
 _ACCESS_SUFFIXES = frozenset({".accdb", ".mdb", ".accde", ".mde", ".accdr", ".laccdb", ".ldb"})
 # GetDriveTypeW answers: a drive mounted from a network share.
@@ -79,15 +81,15 @@ def _sources(version: str) -> list[tuple[str, str, str]]:
 
 
 def _flag(values: dict[str, str | int] | None, name: str) -> bool | None:
-    """Registry flag: on for a non-zero integer or a string that parses as one (S3)."""
+    """Registry flag: on for a non-zero integer or an ASCII-decimal integer string (S3)."""
     if not values or name not in values:
         return None
     value = values[name]
     if isinstance(value, str):
-        try:
-            return bool(int(value.strip()))
-        except ValueError:
+        text = value.strip()
+        if not _FLAG_PATTERN.fullmatch(text):
             return False
+        return bool(int(text))
     return bool(value)
 
 
@@ -101,19 +103,32 @@ def _registry_path(value: str) -> str:
     return os.path.expandvars(value) if isinstance(value, ExpandableStr) else value
 
 
-def _read(registry: RegistryPort, version: str) -> dict[str, Any]:
+def _unreadable(hive: str, key: str, error: OSError) -> Err:
+    """A trusted-location key that cannot be read is reported, never raised (S7)."""
+    return err(f"Trusted Location unreadable: {hive}\\{key} failed with {error}")
+
+
+def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
     locations: list[dict[str, Any]] = []
     allow_network = False
     disabled = False
     for label, hive, key in _sources(version):
-        root_values = registry.values(hive, key)
+        try:
+            root_values = registry.values(hive, key)
+            names = registry.subkeys(hive, key) or []
+        except OSError as error:
+            return _unreadable(hive, key, error)
         if label.endswith("-policy"):
             disabled = disabled or bool(_flag(root_values, "AllLocationsDisabled"))
         network = _flag(root_values, "AllowNetworkLocations")
         if network is not None:
             allow_network = network if label.endswith("-policy") else (allow_network or network)
-        for name in registry.subkeys(hive, key) or []:
-            values = registry.values(hive, f"{key}\\{name}") or {}
+        for name in names:
+            entry = f"{key}\\{name}"
+            try:
+                values = registry.values(hive, entry) or {}
+            except OSError as error:
+                return _unreadable(hive, entry, error)
             stored = values.get("Path")
             if not isinstance(stored, str):
                 continue
@@ -140,7 +155,10 @@ def list_locations(registry: RegistryPort) -> Ok | Err:
     version = detect_office_version(registry)
     if isinstance(version, Err):
         return version
-    return ok(data=_read(registry, version.data))
+    state = _read(registry, version.data)
+    if isinstance(state, Err):
+        return state
+    return ok(data=state)
 
 
 def _windows_long_path(value: str) -> str:
@@ -182,7 +200,7 @@ def _drive_type(path: str) -> int:
     """Windows drive type of *path*'s drive; ``0`` (unknown) when it cannot be read."""
     if sys.platform != "win32":
         return 0
-    drive = ntpath.splitdrive(ntpath.normpath(path))[0]
+    drive = ntpath.splitdrive(ntpath.normpath(path.strip()))[0]
     if not drive or _is_unc(drive):
         return 0
     try:
@@ -194,8 +212,11 @@ def _drive_type(path: str) -> int:
 
 
 def _is_network(path: str, drive_type: Callable[[str], int] = _drive_type) -> bool:
-    """A UNC path, or a drive Windows reports as remote, is a network location (S1)."""
-    normalized = ntpath.normpath(path)
+    """A UNC path, or a drive Windows reports as remote, is a network location (S1).
+
+    Surrounding whitespace is ignored, so a padded stored ``Path`` cannot slip past the gate.
+    """
+    normalized = ntpath.normpath(path.strip())
     if _is_unc(normalized):
         return True
     try:
@@ -221,6 +242,8 @@ def check_path(
     if isinstance(version, Err):
         return version
     state = _read(registry, version.data)
+    if isinstance(state, Err):
+        return state
     folder = _folder_of(path)
     target = normalize(folder, long_path)
     match = None
@@ -281,7 +304,8 @@ def _expand_vars(value: str, env: Mapping[str, str] | None) -> str:
 
 
 def _is_unc(path: str) -> bool:
-    return path.startswith(("\\\\", "//"))
+    """True for a UNC path (either slash style), ignoring surrounding whitespace (S1)."""
+    return path.strip().startswith(("\\\\", "//"))
 
 
 def _is_drive_root(path: str) -> bool:
@@ -335,24 +359,37 @@ def _next_free_key(registry: RegistryPort, key: str) -> str:
     return f"Location{index}"
 
 
+class _WriteOutcome(NamedTuple):
+    """Result of a verified Trusted Location write (S6)."""
+
+    written: str | None
+    tried: list[str]
+    already_trusted: list[str]
+
+
 def _write_verified(
     registry: RegistryPort,
     key: str,
     values: dict[str, str | int],
-) -> tuple[str | None, list[str]]:
+) -> _WriteOutcome:
     """Write ``LocationN`` and re-read it, retrying while another writer holds the key (S6).
 
-    Returns the written key name, or ``None`` together with the names of every key tried.
+    Reports the written key, every key it tried, and any lost key that still holds the
+    requested ``Path``: that folder is already trusted through it, so the caller says so
+    instead of deleting a key another writer now owns.
     """
     tried: list[str] = []
+    already_trusted: list[str] = []
     for _attempt in range(_MAX_WRITE_ATTEMPTS):
         name = _next_free_key(registry, key)
         registry.write_values("HKCU", f"{key}\\{name}", values)
         stored = registry.values("HKCU", f"{key}\\{name}") or {}
         if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
-            return name, tried
+            return _WriteOutcome(name, tried, already_trusted)
         tried.append(name)
-    return None, tried
+        if stored.get("Path") == values["Path"]:
+            already_trusted.append(name)
+    return _WriteOutcome(None, tried, already_trusted)
 
 
 def add_location(
@@ -381,6 +418,13 @@ def add_location(
         return err(f"Trusted Location refused: {path!r} is a drive root, not a folder")
 
     expanded = _expand_vars(raw, source)
+    leftover = _ENV_PATTERN.search(expanded)
+    if leftover:
+        # Office shows a REG_SZ entry holding %VAR% as unavailable, so never write one (S2).
+        return err(
+            f"Trusted Location refused: {path!r} still contains the environment variable "
+            f"{leftover.group(0)}; Office would treat that entry as unavailable"
+        )
     folder = Path(expanded)
     if not folder.exists():
         return err(f"Trusted Location refused: {path!r} does not exist")
@@ -453,14 +497,27 @@ def add_location(
         "Description": _DESCRIPTION,
         "Date": _access_date(now()),
     }
-    written, tried = _write_verified(registry, key, values)
+    written, tried, already_trusted = _write_verified(registry, key, values)
     if written is None:
-        attempted = ", ".join(tried)
-        return err(
+        message = (
             f"Trusted Location refused: no verifiable entry for {path!r} after "
-            f"{_MAX_WRITE_ATTEMPTS} attempts (tried {attempted} under HKCU\\{key})"
+            f"{_MAX_WRITE_ATTEMPTS} attempts (tried {', '.join(tried)} under HKCU\\{key})"
         )
-    return ok(data={"key": written, "path": values["Path"], "values": values, "created": True})
+        if already_trusted:
+            message += (
+                f"; {', '.join(already_trusted)} still hold that Path, so the folder is "
+                "already trusted through them"
+            )
+        return err(message)
+    data: dict[str, Any] = {
+        "key": written,
+        "path": values["Path"],
+        "values": values,
+        "created": True,
+    }
+    if already_trusted:
+        data["already_trusted"] = list(already_trusted)
+    return ok(data=data)
 
 
 def remove_location(
