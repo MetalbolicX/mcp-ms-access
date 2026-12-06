@@ -84,7 +84,7 @@ user: groups A (trusted-locations fixes), B (missing tests), C (read-only guard 
 | T4 | S13, S14, S11 | worker C2 (lifecycle, session registry, annotation guard), parallel with T1/T3, test-first | — |
 | T5 | S15 | inline docs | — |
 | T7 | S1, S2, S3, S6, S7 | worker A: fixes for the T6 verifier findings (L6), test-first | — |
-| T6 | S1-S16 | gentle-ai-verify (Risk: item 2) + native review per commit; re-verify S1-S3, S6, S7 after T7 | — |
+| T6 | S1-S16 | gentle-ai-verify (Risk: item 2) + native review per commit; re-verify S1-S3, S6, S7 after T7 | verify PASS (L6, L7); native review approved for all four slices (L8) |
 
 Each task is its own commit, so each fits a native review. Risk: item 2 (trust and read-only guards).
 
@@ -139,3 +139,12 @@ Each task is its own commit, so each fits a native review. Risk: item 2 (trust a
   the S3 flag rule. Unit 2619 passed, 3 skipped. Left as follow-ups: add/remove still let an
   OSError escape from `_hkcu_entries`/`_user_locations_disabled` (outside S7); a folder literally
   named `%%` is refused as missing (pre-existing `os.path.expandvars` behavior).
+- L8 Native review, risk lens, contiguous slices, all approved and acknowledged:
+  `9afd0af..6e08f38` (T1) `review-d5521879b46f2b33`; `6e08f38..c73b73a` (T3+T4)
+  `review-d2b266b411d7e738`; `c73b73a..0f88f61` (T2+docs) `review-4909ee55d4493889`;
+  `0f88f61..1dd34f0` (T7+correction) `review-0f38aa8a1b97a494`. Advisory follow-ups: restrictive
+  flags such as `AllLocationsDisabled` stored as a non-numeric REG_SZ now read as off (baseline
+  truthiness read them as on), a fail-open shift for out-of-domain values; a failed drive-type probe
+  counts as local (S1 by design); `add`'s free-key scan and write still race before the re-read can
+  detect it; `open_session`'s fallback relies on `DatabaseUseCases(readonly=True)` staying the default;
+  add/remove OSError traceback.
