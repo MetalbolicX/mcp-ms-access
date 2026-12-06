@@ -352,6 +352,38 @@ class TestAddLocationWrites:
         assert reg.writes == []
         assert reg.deletes == []
 
+    def test_percent_pair_folder_name_is_added(self, tmp_path):
+        """S2 correction: a '%' pair that is not a variable name is not an undecided token."""
+        folder = tmp_path / "50% off"
+        folder.mkdir()
+        nested = folder / "100% done"
+        nested.mkdir()
+        reg = _registry()
+
+        result = _add(reg, str(nested), allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["created"] is True
+        assert result.data["path"].casefold() == (str(nested) + "\\").casefold()
+        assert len(reg.writes) == 1
+
+    def test_existing_entry_with_string_zero_allow_subfolders_is_a_no_op(self, tmp_path):
+        """S3 correction: the existing-entry check reads AllowSubfolders with the flag rule."""
+        reg = _registry()
+        folder = _folder(tmp_path)
+        reg.add_key("HKCU", f"{TL}\\Location0", {
+            "Path": folder + "\\", "AllowSubfolders": "0", "Description": "mine",
+        })
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["key"] == "Location0"
+        assert result.data["created"] is False
+        assert result.data["already_exists"] is True
+        assert reg.writes == []
+        assert reg.deletes == []
+
     def test_existing_folder_with_other_allow_subfolders_is_an_error(self, tmp_path):
         reg = _registry()
         folder = _folder(tmp_path)
@@ -726,9 +758,21 @@ class TestNetworkGate:
 
         assert _check(reg, "R:\\Shared\\db", drive_type=probe).data["is_trusted"] is True
 
-    @pytest.mark.parametrize("prefix", [" ", "  ", "\t"])
+    @pytest.mark.parametrize("prefix", [" ", "  ", "\t", "\u00a0", "\u3000"])
     def test_whitespace_prefixed_unc_is_still_gated(self, prefix):
         """S1/F1: surrounding whitespace must not hide a UNC location from the network gate."""
+        stored = prefix + "\\\\server\\share"
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": stored})
+
+        assert _check(reg, stored).data["is_trusted"] is False
+
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": 1})
+        assert _check(reg, stored).data["is_trusted"] is True
+
+    @pytest.mark.parametrize("prefix", ["\u200b", "\u180e"])
+    def test_invisible_prefixed_unc_is_still_gated(self, prefix):
+        """S1 correction: an invisible format character must not hide a UNC location either."""
         stored = prefix + "\\\\server\\share"
         reg = _registry()
         reg.add_key("HKCU", f"{TL}\\Location0", {"Path": stored})

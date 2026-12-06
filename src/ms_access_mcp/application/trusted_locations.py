@@ -11,6 +11,7 @@ import ntpath
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +35,12 @@ OFFICE_VERSIONS = ("16.0", "15.0", "14.0")
 _SECURITY = "Access\\Security\\Trusted Locations"
 _DESCRIPTION = "ms-access-mcp"
 _ENV_PATTERN = re.compile(r"%([^%]+)%")
+# The names ntpath.expandvars documents for a %name% token: letters, digits, ``_`` and ``-``
+# (cpython Lib/ntpath.py:376, the comment above ``_varpattern``). Only such a token is a
+# variable Office would fail to expand; anything else is ordinary path text such as "50% off".
+_VAR_TOKEN = re.compile(r"%[A-Za-z0-9_-]+%")
+# Character categories that must not hide a network path: format, control and space separators.
+_IGNORABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zs"})
 # A registry flag string is an ASCII decimal integer, optionally signed (S3).
 _FLAG_PATTERN = re.compile(r"[+-]?[0-9]+")
 # Suffixes that name a database file, so the folder to check is its parent (S4).
@@ -200,7 +207,7 @@ def _drive_type(path: str) -> int:
     """Windows drive type of *path*'s drive; ``0`` (unknown) when it cannot be read."""
     if sys.platform != "win32":
         return 0
-    drive = ntpath.splitdrive(ntpath.normpath(path.strip()))[0]
+    drive = ntpath.splitdrive(ntpath.normpath(_strip_invisible(path)))[0]
     if not drive or _is_unc(drive):
         return 0
     try:
@@ -211,12 +218,29 @@ def _drive_type(path: str) -> int:
         return 0
 
 
+def _is_ignorable(character: str) -> bool:
+    """Whether a leading/trailing character cannot make a path non-network (S1)."""
+    return character.isspace() or unicodedata.category(character) in _IGNORABLE_CATEGORIES
+
+
+def _strip_invisible(value: str) -> str:
+    """Drop leading and trailing whitespace and invisible format/control characters (S1)."""
+    start = 0
+    end = len(value)
+    while start < end and _is_ignorable(value[start]):
+        start += 1
+    while end > start and _is_ignorable(value[end - 1]):
+        end -= 1
+    return value[start:end]
+
+
 def _is_network(path: str, drive_type: Callable[[str], int] = _drive_type) -> bool:
     """A UNC path, or a drive Windows reports as remote, is a network location (S1).
 
-    Surrounding whitespace is ignored, so a padded stored ``Path`` cannot slip past the gate.
+    Whitespace and invisible characters around the path are ignored, so a padded stored
+    ``Path`` cannot slip past the gate.
     """
-    normalized = ntpath.normpath(path.strip())
+    normalized = ntpath.normpath(_strip_invisible(path))
     if _is_unc(normalized):
         return True
     try:
@@ -304,8 +328,8 @@ def _expand_vars(value: str, env: Mapping[str, str] | None) -> str:
 
 
 def _is_unc(path: str) -> bool:
-    """True for a UNC path (either slash style), ignoring surrounding whitespace (S1)."""
-    return path.strip().startswith(("\\\\", "//"))
+    """True for a UNC path (either slash style), ignoring invisible padding (S1)."""
+    return _strip_invisible(path).startswith(("\\\\", "//"))
 
 
 def _is_drive_root(path: str) -> bool:
@@ -418,7 +442,7 @@ def add_location(
         return err(f"Trusted Location refused: {path!r} is a drive root, not a folder")
 
     expanded = _expand_vars(raw, source)
-    leftover = _ENV_PATTERN.search(expanded)
+    leftover = _VAR_TOKEN.search(expanded)
     if leftover:
         # Office shows a REG_SZ entry holding %VAR% as unavailable, so never write one (S2).
         return err(
@@ -477,7 +501,7 @@ def add_location(
     for name, values in _hkcu_entries(registry, version.data):
         if normalize(str(values["Path"]), long_path) != target:
             continue
-        existing_subfolders = bool(values.get("AllowSubfolders", 0))
+        existing_subfolders = _is_on(values, "AllowSubfolders")
         if existing_subfolders == bool(allow_subfolders):
             return ok(data={
                 "key": name,

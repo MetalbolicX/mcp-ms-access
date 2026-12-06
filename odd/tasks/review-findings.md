@@ -131,3 +131,11 @@ Each task is its own commit, so each fits a native review. Risk: item 2 (trust a
   via a dangling junction alias is a reported no-op. Follow-ups: `Dispatch("Access.Application")` in
   `backends/dispatcher.py:264`, `doctor.py:76`, `doctor.py:233` (diagnostics). Specs S1, S2, S3,
   S6, S7 tightened accordingly; T7 added.
+- L7 T7 `9d80321` closed F1-F3, F5, F6 (2613 passed). Re-verify (task mxbam8gj-2-xfic): S1, S2, S3,
+  S6, S7, S16 PASS; no blockers. One correction batch: the T7 `%NAME%` refusal wrongly refused a
+  folder like `50% off\100% done` (now only `%[A-Za-z0-9_-]+%`, the names `ntpath.expandvars`
+  accepts); leading/trailing Unicode Cf/Cc/Zs characters are ignored for the network decision
+  (zero-width space bypass, pre-existing); add's existing-entry check reads `AllowSubfolders` with
+  the S3 flag rule. Unit 2619 passed, 3 skipped. Left as follow-ups: add/remove still let an
+  OSError escape from `_hkcu_entries`/`_user_locations_disabled` (outside S7); a folder literally
+  named `%%` is refused as missing (pre-existing `os.path.expandvars` behavior).
