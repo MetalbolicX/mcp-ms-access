@@ -14,13 +14,16 @@ user: groups A (trusted-locations fixes), B (missing tests), C (read-only guard 
   a UNC path (so `//server/share` and `\\server\share` are both network) or, on Windows, when its
   drive letter is a remote drive (`GetDriveTypeW` = `DRIVE_REMOTE`). A network location matches only
   when `AllowNetworkLocations` is on. Off Windows, or if the drive type cannot be read, a drive
-  letter counts as local.
+  letter counts as local. Leading and trailing whitespace is ignored when deciding whether a path
+  is a network path, so `" \\server\share"` is gated like `\\server\share` (L6 F1).
 - S2 `%VAR%` follows Office: a stored `Path` is expanded only when the registry value is
   `REG_EXPAND_SZ`; a `REG_SZ` path is used literally (Office shows it as unavailable). The port
   reports the kind without breaking its `str | int` contract (a `str` subclass marks expandable
-  strings). Source: L3.
-- S3 Flags: a registry flag is on when it is a non-zero integer, or a string that parses as a
-  non-zero integer; any other string (including `"0"`, `"false"`, `""`) is off.
+  strings). Source: L3. `add` refuses a folder whose path still contains a `%NAME%` token after
+  expansion, since Office would treat that REG_SZ entry as unavailable (L6 F5).
+- S3 Flags: a registry flag is on when it is a non-zero integer, or a string that is an ASCII
+  decimal integer (optional sign, surrounding whitespace allowed) other than zero; any other string
+  (including `"0"`, `"false"`, `""`, `"1_0"`, non-ASCII digits) is off (L6 F6).
 - S4 File vs folder: `check_path` checks a path by its parent folder when the path names an
   existing file, or when its suffix (case-insensitive) is an Access file suffix (`.accdb`, `.mdb`,
   `.accde`, `.mde`, `.accdr`, `.laccdb`, `.ldb`), even if the file does not exist yet. Anything
@@ -31,11 +34,15 @@ user: groups A (trusted-locations fixes), B (missing tests), C (read-only guard 
 - S6 `add` verifies its write: after writing `LocationN` it re-reads the key; if `Path` or
   `Description` is not what it wrote (another writer took the key), it picks the next free
   `LocationN` and writes again, at most 3 attempts, then fails with an error naming the keys it
-  tried. It never reports success for an entry it did not verifiably write.
+  tried. It never reports success for an entry it did not verifiably write. It never deletes a key
+  it lost; when a lost key still holds the requested `Path` (another writer changed only its
+  `Description`), the result (Ok or Err) names that key so the user knows the folder is already
+  trusted through it (L6 F3).
 - S7 `detect_office_version` returns an `Err` (not an exception) when reading the Office keys fails
   with a permission or other OS error; the message names the probed key and the error. A missing
-  key keeps its current "not found" `Err`. CLI and MCP callers therefore report a clean failure
-  instead of a traceback.
+  key keeps its current "not found" `Err`. `list` and `check` likewise return an `Err` naming the
+  key when reading a location's values fails (L6 F2). CLI and MCP callers therefore report a clean
+  failure instead of a traceback.
 
 ### B — missing tests
 
@@ -76,7 +83,8 @@ user: groups A (trusted-locations fixes), B (missing tests), C (read-only guard 
 | T3 | S12 | worker C1 (COM backend), parallel with T1, test-first | — |
 | T4 | S13, S14, S11 | worker C2 (lifecycle, session registry, annotation guard), parallel with T1/T3, test-first | — |
 | T5 | S15 | inline docs | — |
-| T6 | S1-S16 | gentle-ai-verify (Risk: item 2) + native review per commit | — |
+| T7 | S1, S2, S3, S6, S7 | worker A: fixes for the T6 verifier findings (L6), test-first | — |
+| T6 | S1-S16 | gentle-ai-verify (Risk: item 2) + native review per commit; re-verify S1-S3, S6, S7 after T7 | — |
 
 Each task is its own commit, so each fits a native review. Risk: item 2 (trust and read-only guards).
 
@@ -113,3 +121,13 @@ Each task is its own commit, so each fits a native review. Risk: item 2 (trust a
   before `Quit(2)`. T4 (task mx9x5nj3-4-hmpj): READ_ONLY dump = 51 names, pinned; S14 had no
   observable RED (the old literal equals today's default), so its tests pin the new derivation.
   Combined unit suite: 2585 passed, 3 skipped; ruff clean; pyright 0.
+- L6 T6 verifier (task mx9y4j4r-7-ma8f) on 6e08f38..0f88f61: S2-S5, S8-S16 PASS; unit 2597 passed,
+  3 skipped; S16 0 diffs over 131 tools vs 9afd0af. F1 blocker: a stored UNC Path with leading
+  whitespace bypasses the network gate (`ntpath.normpath` keeps it; `trusted_locations.py:196-204`,
+  `:283`). F2 should-fix: an OSError from `values()` in `_read`/`_hkcu_entries` escapes from list and
+  check. F3 should-fix: a Description-only race leaves a tried key holding our Path. F5 nit: a folder
+  literally named `%NOPE%` is added as literal REG_SZ. F6 nit: `int()` accepts `"1_0"` and Unicode
+  digits. Kept as is: F7 a directory named `x.mdb` is under-reported only (no over-report); F8 remove
+  via a dangling junction alias is a reported no-op. Follow-ups: `Dispatch("Access.Application")` in
+  `backends/dispatcher.py:264`, `doctor.py:76`, `doctor.py:233` (diagnostics). Specs S1, S2, S3,
+  S6, S7 tightened accordingly; T7 added.
