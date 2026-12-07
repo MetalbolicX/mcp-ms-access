@@ -48,7 +48,7 @@ read errors, fail-open restrictive flag, the add free-key race, and the remainin
 | T2 | S3, S5 (S3 docs) | worker A after T1 (same files), test-first | `8c94a03` |
 | T3 | S4, S5 (S4 note) | worker B, parallel with T1/T2 (disjoint files), test-first | `21dcade`, refs `d5d596f` |
 | T5 | S1 (claim loop, L3) | worker A, test-first | `8202f64` |
-| T4 | S1-S5 | gentle-ai-verify (Risk: items 2 and 4) + native review per commit | reviews done (L3, L4); verify not completed (L4) |
+| T4 | S1-S5 | gentle-ai-verify (Risk: items 2 and 4) + native review per commit | reviews done (L3, L4); verify PASS S1-S5 (L5) |
 
 Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write race).
 
@@ -83,3 +83,13 @@ Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write 
   independent verification yet. Parent gates on `8202f64`: unit 2671 passed, 3 skipped; ruff,
   pyright, tool budget pass; opt-in live registry tests 2 passed with no scratch key left;
   zero `Dispatch("Access.Application")` left in `src/`.
+- L5 (user): "Rerun the independent check of all five specs now that you're here" (approved its
+  scratch prompt); merge "After the check passes (Recommended)"; follow-ups "remove's delete_key
+  traceback", "Clean up empty key after a failed write", "Tighten the scan-failure test".
+  Verifier rerun (task mxd9nj9y-7-3sgl) on `64e88da`: S1-S5 PASS, no blockers; own probes 56/56
+  service and 7/7 CLI with exact stderr; S4 revert experiment fails 11 tests; differential vs
+  `e8420e0` over 9 CLI scenarios byte-identical (stdout, stderr, exit, writes, deletes, final
+  registry). Gates 2671 passed, 3 skipped; live registry 2 passed, no key left. It proposed extra
+  tests (CLI rival-read and create_key failures with exact stderr, `-1` restrictive flag, rival
+  holding the requested Path) for the follow-up work. README trusted-locations text is still true
+  but does not describe S1-S3 detail (non-blocking).
