@@ -858,6 +858,77 @@ class TestFlagValues:
         assert data["user_locations_disabled"] is False
         assert data["is_trusted"] is True
 
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_restrictive_flag_reads_on(self, stored):
+        """S2: an unreadable AllLocationsDisabled value fails closed, so trust is off."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        data = list_locations(reg).data
+        assert data["user_locations_disabled"] is True
+        assert data["locations"] == []
+
+        checked = _check(reg, "D:\\JMS\\db").data
+        assert checked["user_locations_disabled"] is True
+        assert checked["is_trusted"] is False
+
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_restrictive_flag_refuses_add(self, stored, tmp_path):
+        """S2: the same fail-closed rule refuses ``add`` with the policy message."""
+        reg = _registry()
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "policy disables user locations" in result.message
+        assert "AllLocationsDisabled" in result.message
+        assert reg.writes == []
+
+    def test_out_of_domain_restrictive_flag_in_hkcu_policy_reads_on(self):
+        """S2: the HKCU policy hive applies the same fail-closed rule as HKLM."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKCU", POLICY_TL, {"AllLocationsDisabled": "yes"})
+
+        assert list_locations(reg).data["user_locations_disabled"] is True
+
+    @pytest.mark.parametrize(
+        "stored, disabled", [(0, False), ("0", False), (1, True), ("1", True)]
+    )
+    def test_numeric_restrictive_flag_keeps_its_meaning(self, stored, disabled):
+        """PRESERVE: a DWORD or decimal string still means exactly what it says (S2)."""
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        assert _check(reg, "D:\\JMS\\db").data["user_locations_disabled"] is disabled
+
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_permissive_flag_still_reads_off(self, stored):
+        """PRESERVE: AllowNetworkLocations stays fail-closed for out-of-domain values (S2)."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": stored})
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "\\\\server\\share\\db"})
+
+        data = list_locations(reg).data
+        assert data["allow_network_locations"] is False
+        assert data["user_locations_disabled"] is False
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is False
+
 
 class TestFileSuffixDetection:
     """S4: an Access file suffix means "check the parent folder", even when the file is missing."""
@@ -1173,3 +1244,108 @@ class TestUnreadableLocationValues:
         assert isinstance(result, Err)
         assert f"HKCU\\{TL}" in result.message
         assert "The network path was not found" in result.message
+
+
+class PartlyUnreadableFakeRegistry(FakeRegistry):
+    """FakeRegistry where reading one exact key raises OSError (S1).
+
+    Keys listed in *subkeys_blocked* fail on ``subkeys`` and keys in *values_blocked*
+    fail on ``values``; every other (hive, key) pair keeps working, so a test can aim
+    the failure at the user key, at one Location subkey, or at the policy key alone.
+    """
+
+    def __init__(
+        self,
+        error: OSError,
+        *,
+        subkeys_blocked: tuple[tuple[str, str], ...] = (),
+        values_blocked: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        super().__init__()
+        self.error = error
+        self.subkeys_blocked = {(hive, key.casefold()) for hive, key in subkeys_blocked}
+        self.values_blocked = {(hive, key.casefold()) for hive, key in values_blocked}
+
+    def subkeys(self, hive, key):
+        if (hive, key.casefold()) in self.subkeys_blocked:
+            raise self.error
+        return super().subkeys(hive, key)
+
+    def values(self, hive, key):
+        if (hive, key.casefold()) in self.values_blocked:
+            raise self.error
+        return super().values(hive, key)
+
+
+def _unreadable_message(hive: str, key: str, error: OSError) -> str:
+    return f"Trusted Location unreadable: {hive}\\{key} failed with {error}"
+
+
+class TestAddUnreadableRegistry:
+    """S1: ``add`` reports an unreadable key exactly like ``list``, and writes nothing."""
+
+    def test_user_key_subkeys_unreadable(self, tmp_path):
+        error = PermissionError("Access is denied")
+        reg = _seed_office(PartlyUnreadableFakeRegistry(error, subkeys_blocked=(("HKCU", TL),)))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", TL, error)
+        assert reg.writes == []
+
+    def test_location_subkey_values_unreadable(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=(("HKCU", f"{TL}\\Location0"),))
+        )
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\Other\\db", "Description": "ms-access-mcp"})
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", f"{TL}\\Location0", error)
+        assert reg.writes == []
+
+    @pytest.mark.parametrize("hive", ["HKCU", "HKLM"])
+    def test_policy_key_unreadable(self, hive, tmp_path):
+        """S1: the policy read that decides the refusal is reported, not raised."""
+        error = PermissionError("Access is denied")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=((hive, POLICY_TL),))
+        )
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message(hive, POLICY_TL, error)
+        assert reg.writes == []
+
+
+class TestRemoveUnreadableRegistry:
+    """S1: ``remove`` reports an unreadable key exactly like ``list``, and deletes nothing."""
+
+    def test_user_key_subkeys_unreadable(self, tmp_path):
+        error = PermissionError("Access is denied")
+        reg = _seed_office(PartlyUnreadableFakeRegistry(error, subkeys_blocked=(("HKCU", TL),)))
+
+        result = _rm(reg, _folder(tmp_path))
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", TL, error)
+        assert reg.deletes == []
+
+    def test_location_subkey_values_unreadable(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=(("HKCU", f"{TL}\\Location0"),))
+        )
+        folder = _folder(tmp_path)
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": folder + "\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, folder)
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", f"{TL}\\Location0", error)
+        assert reg.deletes == []
+

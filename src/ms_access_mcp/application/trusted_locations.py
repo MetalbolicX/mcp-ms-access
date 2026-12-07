@@ -105,6 +105,26 @@ def _is_on(values: dict[str, str | int] | None, name: str) -> bool:
     return _flag(values, name) is True
 
 
+def _restrictive_flag(values: dict[str, str | int] | None, name: str) -> bool:
+    """Restrictive flag such as ``AllLocationsDisabled``: absent is off, unreadable is ON (S2).
+
+    A value this parser cannot read as an ASCII decimal integer is treated as ON,
+    because Office may well honour that policy: reading it as off would silently
+    widen macro trust. Integers and integer strings keep their meaning, so ``0`` and
+    ``"0"`` stay off and ``1``/``"1"`` stay on.
+    """
+    if not values or name not in values:
+        return False
+    value = values[name]
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if _FLAG_PATTERN.fullmatch(text):
+            return bool(int(text))
+    return True
+
+
 def _registry_path(value: str) -> str:
     """Office expands ``%VAR%`` only in a ``REG_EXPAND_SZ`` value; ``REG_SZ`` is literal (S2)."""
     return os.path.expandvars(value) if isinstance(value, ExpandableStr) else value
@@ -126,7 +146,7 @@ def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
         except OSError as error:
             return _unreadable(hive, key, error)
         if label.endswith("-policy"):
-            disabled = disabled or bool(_flag(root_values, "AllLocationsDisabled"))
+            disabled = disabled or _restrictive_flag(root_values, "AllLocationsDisabled")
         network = _flag(root_values, "AllowNetworkLocations")
         if network is not None:
             allow_network = network if label.endswith("-policy") else (allow_network or network)
@@ -355,20 +375,43 @@ def _within(target: str, base: str, long_path: Callable[[str], str]) -> bool:
     return target == base_key or target.startswith(base_key + "\\")
 
 
-def _hkcu_entries(registry: RegistryPort, version: str) -> list[tuple[str, dict[str, str | int]]]:
-    """``(key name, values)`` for every HKCU Trusted Location Access can read."""
+def _hkcu_entries(
+    registry: RegistryPort, version: str
+) -> list[tuple[str, dict[str, str | int]]] | Err:
+    """``(key name, values)`` for every HKCU Trusted Location Access can read (S1).
+
+    A key that cannot be read is an ``Err`` naming it and the error, exactly as
+    ``list``/``check`` report it, so ``add``/``remove`` refuse before any write or
+    delete instead of letting the ``OSError`` escape.
+    """
     key = user_key(version)
     entries: list[tuple[str, dict[str, str | int]]] = []
-    for name in registry.subkeys("HKCU", key) or []:
-        values = registry.values("HKCU", f"{key}\\{name}") or {}
+    try:
+        names = registry.subkeys("HKCU", key) or []
+    except OSError as error:
+        return _unreadable("HKCU", key, error)
+    for name in names:
+        entry = f"{key}\\{name}"
+        try:
+            values = registry.values("HKCU", entry) or {}
+        except OSError as error:
+            return _unreadable("HKCU", entry, error)
         if isinstance(values.get("Path"), str):
             entries.append((name, values))
     return entries
 
 
-def _user_locations_disabled(registry: RegistryPort, version: str) -> bool:
+def _user_locations_disabled(registry: RegistryPort, version: str) -> bool | Err:
+    """Whether policy disables user locations; an unreadable policy key is an ``Err`` (S1)."""
     key = policy_key(version)
-    return any(_flag(registry.values(hive, key), "AllLocationsDisabled") for hive in ("HKCU", "HKLM"))
+    disabled = False
+    for hive in ("HKCU", "HKLM"):
+        try:
+            values = registry.values(hive, key)
+        except OSError as error:
+            return _unreadable(hive, key, error)
+        disabled = disabled or _restrictive_flag(values, "AllLocationsDisabled")
+    return disabled
 
 
 def _next_free_key(registry: RegistryPort, key: str) -> str:
@@ -491,14 +534,20 @@ def add_location(
     version = detect_office_version(registry)
     if isinstance(version, Err):
         return version
-    if _user_locations_disabled(registry, version.data):
+    disabled = _user_locations_disabled(registry, version.data)
+    if isinstance(disabled, Err):
+        return disabled
+    if disabled:
         return err(
             "Trusted Location refused: policy disables user locations (AllLocationsDisabled), "
             "so no user entry can take effect"
         )
 
     key = user_key(version.data)
-    for name, values in _hkcu_entries(registry, version.data):
+    entries = _hkcu_entries(registry, version.data)
+    if isinstance(entries, Err):
+        return entries
+    for name, values in entries:
         if normalize(str(values["Path"]), long_path) != target:
             continue
         existing_subfolders = _is_on(values, "AllowSubfolders")
@@ -569,7 +618,10 @@ def remove_location(
 
     target = _resolved_key(_expand_vars(raw, _environment(env)), long_path)
     key = user_key(version.data)
-    for name, values in _hkcu_entries(registry, version.data):
+    entries = _hkcu_entries(registry, version.data)
+    if isinstance(entries, Err):
+        return entries
+    for name, values in entries:
         if normalize(str(values["Path"]), long_path) != target:
             continue
         description = str(values.get("Description", ""))

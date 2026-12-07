@@ -90,12 +90,22 @@ user's own entries (`application/trusted_locations.py`, port
   or, on Windows, a mapped network drive is a network location and matches only
   when `AllowNetworkLocations` is on; a policy value overrides the user's.
   `%VAR%` in a stored path is expanded only when the value is `REG_EXPAND_SZ`;
-  a `REG_SZ` path is taken literally, as Office does. Flags such as
-  `AllowSubfolders` are on only for a non-zero number (`"0"`, `"false"` and
-  empty strings are off). A path ending in an Access file suffix (`.accdb`,
+  a `REG_SZ` path is taken literally, as Office does. Permissive flags such as
+  `AllowSubfolders` and `AllowNetworkLocations` are on only for a non-zero
+  number, so `"0"`, `"false"`, an empty value or a string that is not a number
+  all read as off. The restrictive `AllLocationsDisabled` **fails closed**
+  instead: absent is off, `0`/`"0"` is off, and every other stored value reads
+  as on — including `1`/`"1"` and any string that is not an ASCII decimal
+  integer (`"yes"`, `"on"`, `""`, `"1_0"`, `"1.5"`, `"0x1"`), because Office
+  may still honour such a policy. The same rule drives `list`, `check` and
+  `add`'s policy refusal. A path ending in an Access file suffix (`.accdb`,
   `.mdb`, `.accde`, `.mde`, `.accdr`, `.laccdb`, `.ldb`) is checked by its folder
-  even before the file exists. A registry read error is reported as `Error:`
-  (exit `1`), never a traceback.
+  even before the file exists.
+- **Registry read errors are clean errors.** A Trusted Locations key that cannot
+  be read is reported by all four commands — `list`, `check`, `add` and `remove`
+  — as `Trusted Location unreadable: <hive>\<key> failed with <error>`, printed
+  as `Error:` on stderr with exit `1`, never a traceback. `add` and `remove`
+  write and delete nothing after such a failure.
 - **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
   MCP tool exists, and both require `--yes` (exit `2` without it, before any
   registry access). Writes and deletes are limited to HKCU; HKLM and policy
@@ -103,16 +113,17 @@ user's own entries (`application/trusted_locations.py`, port
 - **`add` refusals** (exit `1`, `Error:` on stderr, nothing written): relative
   path, missing path, not a directory, UNC path, outside
   `ACCESS_MCP_ALLOWED_DIRS` or that variable unset, drive root, `%TEMP%`, the
-  user's Downloads folder, the user profile root, or a policy that disables
-  user locations (`AllLocationsDisabled`). Refusals happen before the first
-  registry write, so a rejected folder never widens macro trust. An existing
-  entry for the same folder is a no-op; a different `AllowSubfolders` is an
-  error asking for `remove` first.
+  user's Downloads folder, the user profile root, a policy that disables
+  user locations (`AllLocationsDisabled`), or a Trusted Locations key that
+  cannot be read. Refusals happen before the first registry write, so a rejected
+  folder never widens macro trust. An existing entry for the same folder is a
+  no-op; a different `AllowSubfolders` is an error asking for `remove` first.
 - **`remove` guards** — only this user's entry for exactly that folder is
   deleted, and only when its `Description` is `ms-access-mcp`; other entries
   need `--force`. No entry is a no-op that says so. `remove` expands `%VAR%`
   and resolves junctions the same way `add` does, so an entry added through an
-  alias can be removed through it.
+  alias can be removed through it. An unreadable Trusted Locations key is a
+  clean error too, and nothing is deleted.
 - **`add` verifies its write** — it re-reads `LocationN` after writing; if
   another writer took the key, it moves to the next free key (at most three
   attempts) and never reports success for an entry it could not confirm.
