@@ -232,6 +232,52 @@ class TestAdd:
         assert "ACCESS_MCP_ALLOWED_DIRS" in out.err
         assert fake.writes == []
 
+    def test_add_unreadable_location_values_is_a_clean_error(self, fake, monkeypatch, addable, capsys):
+        """S1: an OSError while reading a location key is ``Error:`` + exit 1, no traceback."""
+        fake.add_key(
+            "HKCU", f"{TL}\\Location0", {"Path": "C:\\Work\\App\\", "Description": "ms-access-mcp"}
+        )
+        original = fake.values
+        entry = f"{TL}\\Location0".casefold()
+
+        def boom(hive, key):
+            if key.casefold() == entry:
+                raise PermissionError("Access is denied")
+            return original(hive, key)
+
+        monkeypatch.setattr(fake, "values", boom)
+
+        code = cli.main(["maintenance", "trusted-locations", "add", str(addable), "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.err.startswith("Error: ")
+        assert f"Trusted Location unreadable: HKCU\\{TL}\\Location0 failed with Access is denied" in out.err
+        assert "Traceback" not in out.err
+        assert fake.writes == []
+
+    def test_add_write_failure_is_a_clean_error(self, fake, monkeypatch, addable, capsys):
+        """S1/T5: an OSError from write_values is ``Error:`` + exit 1, no traceback."""
+
+        def boom(hive, key, values):
+            raise OSError("The device is not ready")
+
+        monkeypatch.setattr(fake, "write_values", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "add", str(addable), "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.err.startswith("Error: ")
+        assert (
+            f"Trusted Location write failed: HKCU\\{TL}\\Location0 failed with "
+            "The device is not ready"
+        ) in out.err
+        assert "Traceback" not in out.err
+        assert fake.writes == []
+
+
 
 class TestRemove:
     def test_remove_without_yes_exits_2_and_deletes_nothing(self, fake, monkeypatch, capsys):
@@ -283,6 +329,32 @@ class TestRemove:
         assert code == 0
         assert "nothing was removed" in out.out
         assert fake.deletes == []
+
+    def test_remove_unreadable_user_key_is_a_clean_error(self, fake, monkeypatch, capsys):
+        """S1: an OSError while reading the HKCU key is ``Error:`` + exit 1, no traceback."""
+        fake.add_key(
+            "HKCU", f"{TL}\\Location0", {"Path": "C:\\Work\\App\\", "Description": "ms-access-mcp"}
+        )
+        original = fake.subkeys
+        entry = TL.casefold()
+
+        def boom(hive, key):
+            if key.casefold() == entry:
+                raise PermissionError("Access is denied")
+            return original(hive, key)
+
+        monkeypatch.setattr(fake, "subkeys", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "remove", "C:\\Work\\App", "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.err.startswith("Error: ")
+        assert f"Trusted Location unreadable: HKCU\\{TL} failed with Access is denied" in out.err
+        assert "Traceback" not in out.err
+        assert fake.deletes == []
+
 
 
 class TestParserSurface:

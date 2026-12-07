@@ -52,10 +52,20 @@ class FakePythoncom:
 
 
 class FakeWin32ComClient:
-    """win32com.client stand-in with a scriptable Dispatch."""
+    """win32com.client stand-in with scriptable Dispatch/DispatchEx."""
 
-    def __init__(self, dispatch: Any = None) -> None:
+    def __init__(self, dispatch: Any = None, dispatch_ex: Any = None) -> None:
         self.Dispatch = dispatch or (lambda progid: object())
+        self.DispatchEx = dispatch_ex or (lambda progid: object())
+
+
+def _dispatch_tripwire(prog_id: str) -> Any:
+    """Fail the test if doctor attaches to a running Access instance (S4)."""
+    msg = (
+        "S4: doctor must start a private Access instance with "
+        f"DispatchEx({prog_id!r}); Dispatch would attach to a running instance"
+    )
+    raise AssertionError(msg)
 
 
 class FakeWin32Com:
@@ -125,7 +135,9 @@ class TestComProbes:
                 self.quit_called = True
 
         app = FakeAccessApp()
-        fake_client.Dispatch = lambda progid: app
+        # S4: a private instance only — Dispatch would attach to a running Access.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: app
 
         result = doctor._check_access_com_probe()
 
@@ -137,7 +149,9 @@ class TestComProbes:
     def test_access_com_probe_exception_is_reported_not_raised(self, monkeypatch: pytest.MonkeyPatch):
         fake_client = _patch_com_imports(monkeypatch)
         monkeypatch.setattr(doctor.sys, "platform", "win32")
-        fake_client.Dispatch = lambda progid: (_ for _ in ()).throw(RuntimeError(f"cannot activate {progid}"))
+        # S4: the probe must go through DispatchEx, so the failure is reported there.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: (_ for _ in ()).throw(RuntimeError(f"cannot activate {progid}"))
 
         result = doctor._check_access_com_probe()
 
@@ -356,7 +370,9 @@ class TestAceProviderOpenFailures:
             def Quit(self) -> None:
                 events.append("quit")
 
-        fake_client.Dispatch = lambda progid: FakeApp()
+        # S4: a private instance only — never attach to the user's running Access.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: FakeApp()
 
         class FakeCompleted:
             stdout = "INFO: No tasks are running which match the specified criteria."
@@ -396,7 +412,9 @@ class TestAceProviderOpenFailures:
             def Quit(self) -> None:
                 return None
 
-        fake_client.Dispatch = lambda progid: FakeApp()
+        # S4: a private instance only — never attach to the user's running Access.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: FakeApp()
 
         class FakeCompleted:
             stdout = "INFO: No tasks are running which match the specified criteria."
@@ -438,7 +456,9 @@ class TestAceProviderOpenFailures:
             def Quit(self) -> None:
                 return None
 
-        fake_client.Dispatch = lambda progid: FakeApp()
+        # S4: a private instance only — never attach to the user's running Access.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: FakeApp()
 
         doctor._check_deep_access()
 
@@ -450,7 +470,9 @@ class TestAceProviderOpenFailures:
         monkeypatch.setattr(doctor.sys, "platform", "win32")
         monkeypatch.setattr("time.sleep", lambda s: None)
         monkeypatch.setattr(doctor.tempfile, "mkdtemp", lambda prefix: str(tmp_path / prefix))
-        fake_client.Dispatch = lambda progid: (_ for _ in ()).throw(RuntimeError("Access blocked"))
+        # S4: the deep check must go through DispatchEx, so the failure is reported there.
+        fake_client.Dispatch = _dispatch_tripwire
+        fake_client.DispatchEx = lambda progid: (_ for _ in ()).throw(RuntimeError("Access blocked"))
 
         result = doctor._check_deep_access()
 

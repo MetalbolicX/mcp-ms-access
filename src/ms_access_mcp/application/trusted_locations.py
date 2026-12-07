@@ -105,6 +105,26 @@ def _is_on(values: dict[str, str | int] | None, name: str) -> bool:
     return _flag(values, name) is True
 
 
+def _restrictive_flag(values: dict[str, str | int] | None, name: str) -> bool:
+    """Restrictive flag such as ``AllLocationsDisabled``: absent is off, unreadable is ON (S2).
+
+    A value this parser cannot read as an ASCII decimal integer is treated as ON,
+    because Office may well honour that policy: reading it as off would silently
+    widen macro trust. Integers and integer strings keep their meaning, so ``0`` and
+    ``"0"`` stay off and ``1``/``"1"`` stay on.
+    """
+    if not values or name not in values:
+        return False
+    value = values[name]
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if _FLAG_PATTERN.fullmatch(text):
+            return bool(int(text))
+    return True
+
+
 def _registry_path(value: str) -> str:
     """Office expands ``%VAR%`` only in a ``REG_EXPAND_SZ`` value; ``REG_SZ`` is literal (S2)."""
     return os.path.expandvars(value) if isinstance(value, ExpandableStr) else value
@@ -113,6 +133,11 @@ def _registry_path(value: str) -> str:
 def _unreadable(hive: str, key: str, error: OSError) -> Err:
     """A trusted-location key that cannot be read is reported, never raised (S7)."""
     return err(f"Trusted Location unreadable: {hive}\\{key} failed with {error}")
+
+
+def _write_failed(hive: str, key: str, error: OSError) -> Err:
+    """A trusted-location key that cannot be written is reported, never raised (S1)."""
+    return err(f"Trusted Location write failed: {hive}\\{key} failed with {error}")
 
 
 def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
@@ -126,7 +151,7 @@ def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
         except OSError as error:
             return _unreadable(hive, key, error)
         if label.endswith("-policy"):
-            disabled = disabled or bool(_flag(root_values, "AllLocationsDisabled"))
+            disabled = disabled or _restrictive_flag(root_values, "AllLocationsDisabled")
         network = _flag(root_values, "AllowNetworkLocations")
         if network is not None:
             allow_network = network if label.endswith("-policy") else (allow_network or network)
@@ -355,20 +380,43 @@ def _within(target: str, base: str, long_path: Callable[[str], str]) -> bool:
     return target == base_key or target.startswith(base_key + "\\")
 
 
-def _hkcu_entries(registry: RegistryPort, version: str) -> list[tuple[str, dict[str, str | int]]]:
-    """``(key name, values)`` for every HKCU Trusted Location Access can read."""
+def _hkcu_entries(
+    registry: RegistryPort, version: str
+) -> list[tuple[str, dict[str, str | int]]] | Err:
+    """``(key name, values)`` for every HKCU Trusted Location Access can read (S1).
+
+    A key that cannot be read is an ``Err`` naming it and the error, exactly as
+    ``list``/``check`` report it, so ``add``/``remove`` refuse before any write or
+    delete instead of letting the ``OSError`` escape.
+    """
     key = user_key(version)
     entries: list[tuple[str, dict[str, str | int]]] = []
-    for name in registry.subkeys("HKCU", key) or []:
-        values = registry.values("HKCU", f"{key}\\{name}") or {}
+    try:
+        names = registry.subkeys("HKCU", key) or []
+    except OSError as error:
+        return _unreadable("HKCU", key, error)
+    for name in names:
+        entry = f"{key}\\{name}"
+        try:
+            values = registry.values("HKCU", entry) or {}
+        except OSError as error:
+            return _unreadable("HKCU", entry, error)
         if isinstance(values.get("Path"), str):
             entries.append((name, values))
     return entries
 
 
-def _user_locations_disabled(registry: RegistryPort, version: str) -> bool:
+def _user_locations_disabled(registry: RegistryPort, version: str) -> bool | Err:
+    """Whether policy disables user locations; an unreadable policy key is an ``Err`` (S1)."""
     key = policy_key(version)
-    return any(_flag(registry.values(hive, key), "AllLocationsDisabled") for hive in ("HKCU", "HKLM"))
+    disabled = False
+    for hive in ("HKCU", "HKLM"):
+        try:
+            values = registry.values(hive, key)
+        except OSError as error:
+            return _unreadable(hive, key, error)
+        disabled = disabled or _restrictive_flag(values, "AllLocationsDisabled")
+    return disabled
 
 
 def _next_free_key(registry: RegistryPort, key: str) -> str:
@@ -384,7 +432,7 @@ def _next_free_key(registry: RegistryPort, key: str) -> str:
 
 
 class _WriteOutcome(NamedTuple):
-    """Result of a verified Trusted Location write (S6)."""
+    """Result of a verified Trusted Location write (S6); a failure is an ``Err`` instead."""
 
     written: str | None
     tried: list[str]
@@ -395,19 +443,50 @@ def _write_verified(
     registry: RegistryPort,
     key: str,
     values: dict[str, str | int],
-) -> _WriteOutcome:
-    """Write ``LocationN`` and re-read it, retrying while another writer holds the key (S6).
+) -> _WriteOutcome | Err:
+    """Claim ``LocationN`` create-only, write into it, then re-read it (S3, S6).
 
-    Reports the written key, every key it tried, and any lost key that still holds the
-    requested ``Path``: that folder is already trusted through it, so the caller says so
-    instead of deleting a key another writer now owns.
+    Only a key this call created receives the values: a name another writer already
+    took answers "existing", so its values stay untouched and the next free key is
+    tried. The written entry is re-read; if another writer changed it, another claim is
+    attempted while the budget lasts. Reports the written key, every key it tried, and
+    any lost key that still holds the requested ``Path``: that folder is already
+    trusted through it, so the caller says so instead of claiming anything about it.
+
+    Every registry call in this loop is guarded: an ``OSError`` from the free-key scan,
+    the claim, the other writer's key, the write, or the verifying re-read becomes an
+    ``Err`` naming that key and the error, never a traceback (S1).
     """
     tried: list[str] = []
     already_trusted: list[str] = []
     for _attempt in range(_MAX_WRITE_ATTEMPTS):
-        name = _next_free_key(registry, key)
-        registry.write_values("HKCU", f"{key}\\{name}", values)
-        stored = registry.values("HKCU", f"{key}\\{name}") or {}
+        try:
+            name = _next_free_key(registry, key)
+        except OSError as error:
+            return _unreadable("HKCU", key, error)
+        entry = f"{key}\\{name}"
+        try:
+            claimed = registry.create_key("HKCU", entry)
+        except OSError as error:
+            return _write_failed("HKCU", entry, error)
+        if not claimed:
+            # Another writer owns this name now; never write into someone else's key.
+            tried.append(name)
+            try:
+                rival = registry.values("HKCU", entry) or {}
+            except OSError as error:
+                return _unreadable("HKCU", entry, error)
+            if rival.get("Path") == values["Path"]:
+                already_trusted.append(name)
+            continue
+        try:
+            registry.write_values("HKCU", entry, values)
+        except OSError as error:
+            return _write_failed("HKCU", entry, error)
+        try:
+            stored = registry.values("HKCU", entry) or {}
+        except OSError as error:
+            return _unreadable("HKCU", entry, error)
         if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
             return _WriteOutcome(name, tried, already_trusted)
         tried.append(name)
@@ -491,14 +570,20 @@ def add_location(
     version = detect_office_version(registry)
     if isinstance(version, Err):
         return version
-    if _user_locations_disabled(registry, version.data):
+    disabled = _user_locations_disabled(registry, version.data)
+    if isinstance(disabled, Err):
+        return disabled
+    if disabled:
         return err(
             "Trusted Location refused: policy disables user locations (AllLocationsDisabled), "
             "so no user entry can take effect"
         )
 
     key = user_key(version.data)
-    for name, values in _hkcu_entries(registry, version.data):
+    entries = _hkcu_entries(registry, version.data)
+    if isinstance(entries, Err):
+        return entries
+    for name, values in entries:
         if normalize(str(values["Path"]), long_path) != target:
             continue
         existing_subfolders = _is_on(values, "AllowSubfolders")
@@ -521,7 +606,10 @@ def add_location(
         "Description": _DESCRIPTION,
         "Date": _access_date(now()),
     }
-    written, tried, already_trusted = _write_verified(registry, key, values)
+    outcome = _write_verified(registry, key, values)
+    if isinstance(outcome, Err):
+        return outcome
+    written, tried, already_trusted = outcome
     if written is None:
         message = (
             f"Trusted Location refused: no verifiable entry for {path!r} after "
@@ -569,7 +657,10 @@ def remove_location(
 
     target = _resolved_key(_expand_vars(raw, _environment(env)), long_path)
     key = user_key(version.data)
-    for name, values in _hkcu_entries(registry, version.data):
+    entries = _hkcu_entries(registry, version.data)
+    if isinstance(entries, Err):
+        return entries
+    for name, values in entries:
         if normalize(str(values["Path"]), long_path) != target:
             continue
         description = str(values.get("Description", ""))

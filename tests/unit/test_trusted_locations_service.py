@@ -67,6 +67,48 @@ class TestWinRegistry:
             WinRegistry().write_values(hive, "Software\\ms-access-mcp-test", {"Path": "x"})
 
     @pytest.mark.parametrize("hive", ["HKLM", "HKCR"])
+    def test_create_outside_hkcu_refused(self, hive):
+        """S3: the create-only claim is HKCU-only, like every other write."""
+        from ms_access_mcp.backends.office_registry import WinRegistry
+
+        with pytest.raises(ValueError, match="only HKCU"):
+            WinRegistry().create_key(hive, "Software\\ms-access-mcp-test")
+
+    def test_create_key_failure_raises_os_error(self, monkeypatch):
+        """S1/R3: a non-zero RegCreateKeyExW return is an OSError, not a lost claim."""
+        import ctypes
+
+        from ms_access_mcp.backends import office_registry
+        from ms_access_mcp.backends.office_registry import WinRegistry
+
+        class FakeAdvapi32:
+            """advapi32 stand-in whose RegCreateKeyExW reports ERROR_ACCESS_DENIED."""
+
+            def __init__(self) -> None:
+                self.closed: list[object] = []
+
+                def reg_create_key_ex_w(*_args):
+                    return 5  # ERROR_ACCESS_DENIED
+
+                def reg_close_key(handle):
+                    self.closed.append(handle)
+                    return 0
+
+                self.RegCreateKeyExW = reg_create_key_ex_w
+                self.RegCloseKey = reg_close_key
+
+        fake = FakeAdvapi32()
+        office_registry._advapi32.cache_clear()
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: fake)
+        try:
+            with pytest.raises(OSError, match="Access is denied") as raised:
+                WinRegistry().create_key("HKCU", "Software\\ms-access-mcp-test\\probe")
+        finally:
+            office_registry._advapi32.cache_clear()
+
+        assert getattr(raised.value, "winerror", None) == 5
+
+    @pytest.mark.parametrize("hive", ["HKLM", "HKCR"])
     def test_delete_outside_hkcu_refused(self, hive):
         from ms_access_mcp.backends.office_registry import WinRegistry
 
@@ -858,6 +900,77 @@ class TestFlagValues:
         assert data["user_locations_disabled"] is False
         assert data["is_trusted"] is True
 
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_restrictive_flag_reads_on(self, stored):
+        """S2: an unreadable AllLocationsDisabled value fails closed, so trust is off."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        data = list_locations(reg).data
+        assert data["user_locations_disabled"] is True
+        assert data["locations"] == []
+
+        checked = _check(reg, "D:\\JMS\\db").data
+        assert checked["user_locations_disabled"] is True
+        assert checked["is_trusted"] is False
+
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_restrictive_flag_refuses_add(self, stored, tmp_path):
+        """S2: the same fail-closed rule refuses ``add`` with the policy message."""
+        reg = _registry()
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "policy disables user locations" in result.message
+        assert "AllLocationsDisabled" in result.message
+        assert reg.writes == []
+
+    def test_out_of_domain_restrictive_flag_in_hkcu_policy_reads_on(self):
+        """S2: the HKCU policy hive applies the same fail-closed rule as HKLM."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKCU", POLICY_TL, {"AllLocationsDisabled": "yes"})
+
+        assert list_locations(reg).data["user_locations_disabled"] is True
+
+    @pytest.mark.parametrize(
+        "stored, disabled", [(0, False), ("0", False), (1, True), ("1", True)]
+    )
+    def test_numeric_restrictive_flag_keeps_its_meaning(self, stored, disabled):
+        """PRESERVE: a DWORD or decimal string still means exactly what it says (S2)."""
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+        reg.add_key("HKLM", POLICY_TL, {"AllLocationsDisabled": stored})
+
+        assert _check(reg, "D:\\JMS\\db").data["user_locations_disabled"] is disabled
+
+    @pytest.mark.parametrize(
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+    )
+    def test_out_of_domain_permissive_flag_still_reads_off(self, stored):
+        """PRESERVE: AllowNetworkLocations stays fail-closed for out-of-domain values (S2)."""
+        from ms_access_mcp.application.trusted_locations import list_locations
+
+        reg = _registry()
+        reg.add_key("HKCU", TL, {"AllowNetworkLocations": stored})
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "\\\\server\\share\\db"})
+
+        data = list_locations(reg).data
+        assert data["allow_network_locations"] is False
+        assert data["user_locations_disabled"] is False
+        assert _check(reg, "\\\\server\\share\\db").data["is_trusted"] is False
+
 
 class TestFileSuffixDetection:
     """S4: an Access file suffix means "check the parent folder", even when the file is missing."""
@@ -1094,6 +1207,237 @@ class DescriptionRacingFakeRegistry(FakeRegistry):
             super().write_values(hive, key, {"Description": "other"})
 
 
+class ClaimRacingFakeRegistry(FakeRegistry):
+    """Another writer creates the scanned-free key before our claim can win it (S3).
+
+    ``create_key`` reports the key as pre-existing — the answer
+    ``RegCreateKeyExW`` gives with ``REG_OPENED_EXISTING_KEY`` — and seeds it with
+    values this server must never overwrite.
+    """
+
+    OTHER_VALUES: dict[str, str | int] = {
+        "Path": "D:\\SomeoneElse\\",
+        "AllowSubfolders": 1,
+        "Description": "IT",
+        "Date": "1/2/2026 3:04 PM",
+    }
+
+    def __init__(self, claims_lost: int) -> None:
+        super().__init__()
+        self.remaining = claims_lost
+        self.claimed: list[str] = []
+
+    def create_key(self, hive: str, key: str) -> bool:
+        if self.remaining > 0:
+            self.remaining -= 1
+            self.claimed.append(key)
+            # add_key seeds the other writer's key without recording one of our writes.
+            super().add_key(hive, key, self.OTHER_VALUES)
+            return False
+        return super().create_key(hive, key)
+
+
+class TestAddClaimsKeyCreateOnly:
+    """S3: ``add`` writes values only into a LocationN key its own claim created."""
+
+    def test_lost_claim_moves_to_the_next_key_and_leaves_its_values(self, tmp_path):
+        reg = _seed_office(ClaimRacingFakeRegistry(1))
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["created"] is True
+        assert result.data["key"] == "Location1"
+        assert reg.claimed == [f"{TL}\\Location0"]
+        # Byte-identical: the other writer's key was neither written nor rewritten.
+        assert reg.values("HKCU", f"{TL}\\Location0") == ClaimRacingFakeRegistry.OTHER_VALUES
+        assert [key for _hive, key, _values in reg.writes] == [f"{TL}\\Location1"]
+        assert reg.values("HKCU", f"{TL}\\Location1")["Path"] == folder + "\\"
+
+    def test_never_writes_values_into_a_key_it_did_not_create(self, tmp_path):
+        reg = _seed_office(ClaimRacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert reg.writes == []
+        for index in range(3):
+            assert reg.values("HKCU", f"{TL}\\Location{index}") == (
+                ClaimRacingFakeRegistry.OTHER_VALUES
+            )
+
+    def test_every_lost_claim_keeps_the_attempt_refusal(self, tmp_path):
+        """S6 preserved: the refusal still names the keys tried and stops at three."""
+        reg = _seed_office(ClaimRacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "no verifiable entry" in result.message
+        for name in ("Location0", "Location1", "Location2"):
+            assert name in result.message
+        assert "Location3" not in result.message
+
+
+class TestFakeRegistryCreateKey:
+    """S3: ``create_key`` reports whether this call created the key, HKCU only."""
+
+    def test_missing_key_is_new_then_existing(self):
+        reg = _registry()
+
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is True
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is False
+        assert reg.subkeys("HKCU", TL) == ["Location0"]
+
+    def test_seeded_key_is_not_new_and_keeps_its_values(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is False
+        assert reg.values("HKCU", f"{TL}\\Location0") == {"Path": "D:\\JMS\\db"}
+
+    def test_create_outside_hkcu_refused(self):
+        with pytest.raises(ValueError, match="outside HKCU"):
+            FakeRegistry().create_key("HKLM", f"{TL}\\Location0")
+
+
+class ClaimLoopFakeRegistry(FakeRegistry):
+    """FakeRegistry that fails one call inside ``add``'s claim loop (S1, L3).
+
+    ``target`` selects the failing call: ``"subkeys"`` (the free-key scan, only for
+    *blocked* after *skip* earlier reads), ``"create_key"``, ``"rival_values"`` (the
+    read of a key another writer owns), ``"write_values"``, or ``"verify_values"``
+    (the re-read after the write). ``calls`` records every registry call attempted, so
+    a test can prove the failure stopped all further claims and writes.
+    """
+
+    def __init__(
+        self,
+        target: str,
+        error: OSError,
+        *,
+        blocked: str | None = None,
+        skip: int = 0,
+    ) -> None:
+        super().__init__()
+        self.target = target
+        self.error = error
+        self.blocked = (blocked or "").casefold()
+        self.skip = skip
+        self.calls: list[tuple[str, str]] = []
+        self.written: set[str] = set()
+        self.rivals: set[str] = set()
+
+    def calls_of(self, name: str) -> list[str]:
+        return [key for call, key in self.calls if call == name]
+
+    def subkeys(self, hive, key):
+        self.calls.append(("subkeys", key))
+        if self.target == "subkeys" and key.casefold() == self.blocked:
+            if self.skip > 0:
+                self.skip -= 1
+            else:
+                raise self.error
+        return super().subkeys(hive, key)
+
+    def create_key(self, hive, key):
+        self.calls.append(("create_key", key))
+        if self.target == "create_key":
+            raise self.error
+        if self.target == "rival_values":
+            # Another writer owns the scanned-free name, and its key is unreadable.
+            super().add_key(hive, key, {"Path": "D:\\SomeoneElse\\"})
+            self.rivals.add(key)
+            return False
+        return super().create_key(hive, key)
+
+    def write_values(self, hive, key, values):
+        self.calls.append(("write_values", key))
+        if self.target == "write_values":
+            raise self.error
+        super().write_values(hive, key, values)
+        self.written.add(key)
+
+    def values(self, hive, key):
+        self.calls.append(("values", key))
+        if self.target == "verify_values" and key in self.written:
+            raise self.error
+        if self.target == "rival_values" and key in self.rivals:
+            raise self.error
+        return super().values(hive, key)
+
+
+def _write_failed_message(hive: str, key: str, error: OSError) -> str:
+    return f"Trusted Location write failed: {hive}\\{key} failed with {error}"
+
+
+class TestAddClaimLoopErrors:
+    """S1/T5 (L3): every registry call in ``add``'s claim loop is an Err, never a traceback."""
+
+    def test_free_key_scan_failure_is_an_err(self, tmp_path):
+        """The read ``_next_free_key`` does inside the claim loop is guarded too."""
+        error = PermissionError("Access is denied")
+        # skip=1 lets _hkcu_entries read the user key; the claim loop's scan fails.
+        reg = _seed_office(ClaimLoopFakeRegistry("subkeys", error, blocked=TL, skip=1))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", TL, error)
+        assert reg.calls_of("create_key") == []
+        assert reg.calls_of("write_values") == []
+
+    def test_create_key_failure_is_a_write_err(self, tmp_path):
+        error = OSError("The device is not ready")
+        reg = _seed_office(ClaimLoopFakeRegistry("create_key", error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _write_failed_message("HKCU", entry, error)
+        assert reg.calls_of("create_key") == [entry]
+        assert reg.calls_of("write_values") == []
+
+    def test_rival_key_read_failure_is_an_err(self, tmp_path):
+        """R1/R4-002: an unreadable rival key is reported, not raised."""
+        error = PermissionError("Access is denied")
+        reg = _seed_office(ClaimLoopFakeRegistry("rival_values", error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", entry, error)
+        assert reg.calls_of("write_values") == []
+        assert reg.calls_of("create_key") == [entry]
+
+    def test_write_values_failure_is_a_write_err(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(ClaimLoopFakeRegistry("write_values", error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _write_failed_message("HKCU", entry, error)
+        assert reg.calls_of("create_key") == [entry]
+        assert reg.calls_of("write_values") == [entry]
+
+    def test_verifying_reread_failure_is_an_err(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(ClaimLoopFakeRegistry("verify_values", error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", entry, error)
+        assert reg.calls_of("create_key") == [entry]
+        assert reg.calls_of("write_values") == [entry]
+
+
 class RaisingFakeRegistry(FakeRegistry):
     """FakeRegistry whose Office keys cannot be read (S7)."""
 
@@ -1173,3 +1517,108 @@ class TestUnreadableLocationValues:
         assert isinstance(result, Err)
         assert f"HKCU\\{TL}" in result.message
         assert "The network path was not found" in result.message
+
+
+class PartlyUnreadableFakeRegistry(FakeRegistry):
+    """FakeRegistry where reading one exact key raises OSError (S1).
+
+    Keys listed in *subkeys_blocked* fail on ``subkeys`` and keys in *values_blocked*
+    fail on ``values``; every other (hive, key) pair keeps working, so a test can aim
+    the failure at the user key, at one Location subkey, or at the policy key alone.
+    """
+
+    def __init__(
+        self,
+        error: OSError,
+        *,
+        subkeys_blocked: tuple[tuple[str, str], ...] = (),
+        values_blocked: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        super().__init__()
+        self.error = error
+        self.subkeys_blocked = {(hive, key.casefold()) for hive, key in subkeys_blocked}
+        self.values_blocked = {(hive, key.casefold()) for hive, key in values_blocked}
+
+    def subkeys(self, hive, key):
+        if (hive, key.casefold()) in self.subkeys_blocked:
+            raise self.error
+        return super().subkeys(hive, key)
+
+    def values(self, hive, key):
+        if (hive, key.casefold()) in self.values_blocked:
+            raise self.error
+        return super().values(hive, key)
+
+
+def _unreadable_message(hive: str, key: str, error: OSError) -> str:
+    return f"Trusted Location unreadable: {hive}\\{key} failed with {error}"
+
+
+class TestAddUnreadableRegistry:
+    """S1: ``add`` reports an unreadable key exactly like ``list``, and writes nothing."""
+
+    def test_user_key_subkeys_unreadable(self, tmp_path):
+        error = PermissionError("Access is denied")
+        reg = _seed_office(PartlyUnreadableFakeRegistry(error, subkeys_blocked=(("HKCU", TL),)))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", TL, error)
+        assert reg.writes == []
+
+    def test_location_subkey_values_unreadable(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=(("HKCU", f"{TL}\\Location0"),))
+        )
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\Other\\db", "Description": "ms-access-mcp"})
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", f"{TL}\\Location0", error)
+        assert reg.writes == []
+
+    @pytest.mark.parametrize("hive", ["HKCU", "HKLM"])
+    def test_policy_key_unreadable(self, hive, tmp_path):
+        """S1: the policy read that decides the refusal is reported, not raised."""
+        error = PermissionError("Access is denied")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=((hive, POLICY_TL),))
+        )
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message(hive, POLICY_TL, error)
+        assert reg.writes == []
+
+
+class TestRemoveUnreadableRegistry:
+    """S1: ``remove`` reports an unreadable key exactly like ``list``, and deletes nothing."""
+
+    def test_user_key_subkeys_unreadable(self, tmp_path):
+        error = PermissionError("Access is denied")
+        reg = _seed_office(PartlyUnreadableFakeRegistry(error, subkeys_blocked=(("HKCU", TL),)))
+
+        result = _rm(reg, _folder(tmp_path))
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", TL, error)
+        assert reg.deletes == []
+
+    def test_location_subkey_values_unreadable(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(
+            PartlyUnreadableFakeRegistry(error, values_blocked=(("HKCU", f"{TL}\\Location0"),))
+        )
+        folder = _folder(tmp_path)
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": folder + "\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, folder)
+
+        assert isinstance(result, Err)
+        assert result.message == _unreadable_message("HKCU", f"{TL}\\Location0", error)
+        assert reg.deletes == []
+

@@ -73,7 +73,9 @@ def _check_access_com_probe() -> Check:
 
         pythoncom.CoInitialize()
         try:
-            app = win32com.client.Dispatch("Access.Application")
+            # DispatchEx starts a private instance (S4): the probe must never attach
+            # to, and Quit, an Access window the user already has open.
+            app = win32com.client.DispatchEx("Access.Application")
             app.Quit()
             return Check(
                 name="access_com",
@@ -230,7 +232,9 @@ def _check_deep_access() -> Check:
 
         pythoncom.CoInitialize()
         try:
-            app = win32com.client.Dispatch("Access.Application")
+            # DispatchEx starts a private instance (S4): the deep check must never
+            # attach to, and Quit, an Access window the user already has open.
+            app = win32com.client.DispatchEx("Access.Application")
             app.Visible = False
             # Pick a path that does NOT yet exist; NewCurrentDatabase refuses
             # to overwrite. NamedTemporaryFile pre-creates the file and breaks.
