@@ -102,8 +102,8 @@ other core tools open per-call sessions closed by decorator
 Every `Access.Application` activation goes through
 `win32com.client.DispatchEx`, never `Dispatch`: the adapter's open
 (`backends/access/__init__.py:153`), doctor's `access_com` probe and `--deep`
-check (`doctor.py:76,233`), and the `create_dao_database` fallback taken when
-DAO is unavailable (`backends/dispatcher.py:264`). Each call therefore starts
+check (`doctor.py:78,237`), and the `create_dao_database` fallback taken when
+DAO is unavailable (`backends/dispatcher.py:265`). Each call therefore starts
 its own instance instead of attaching to a window the user already has open, so
 the doctor probe never `Quit()`s the user's Access and the create fallback never
 closes the user's database. Plain `Dispatch` stays only for

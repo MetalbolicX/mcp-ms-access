@@ -12,7 +12,10 @@ read errors, fail-open restrictive flag, the add free-key race, and the remainin
   exactly like `list`/`check` already do: an `Err` whose message is
   `Trusted Location unreadable: <hive>\<key> failed with <error>` (the existing `_unreadable`
   wording), printed by the CLI as `Error: <message>` on stderr, exit 1, no `Traceback`. No registry
-  write or delete happens after such a read failure.
+  write or delete happens after such a read failure. This includes every registry call inside
+  `add`'s claim loop (`create_key`, the read of a key another writer owns, `write_values`, and the
+  verifying re-read): an `OSError` there is an `Err` naming the key and the error, never a
+  traceback (L3).
 - S2 (follow-up 2, verbatim L8: "restrictive flags such as `AllLocationsDisabled` stored as a
   non-numeric REG_SZ now read as off (baseline truthiness read them as on), a fail-open shift for
   out-of-domain values"): a restrictive flag fails closed. `AllLocationsDisabled` whose value is a
@@ -44,6 +47,7 @@ read errors, fail-open restrictive flag, the add free-key race, and the remainin
 | T1 | S1, S2, S5 (S1/S2 docs) | worker A, test-first | — |
 | T2 | S3, S5 (S3 docs) | worker A after T1 (same files), test-first | — |
 | T3 | S4, S5 (S4 note) | worker B, parallel with T1/T2 (disjoint files), test-first | — |
+| T5 | S1 (claim loop, L3) | worker A, test-first | — |
 | T4 | S1-S5 | gentle-ai-verify (Risk: items 2 and 4) + native review per commit | — |
 
 Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write race).
@@ -62,3 +66,9 @@ Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write 
   test_dispatcher.py :342/:361; test_doctor.py :130/:142/:366-455; test_error_scrubbing.py :101/:105.
   Baseline: 2619 passed, 3 skipped. CI: `uv run pytest tests/unit/ -q`, `ruff check .`, `pyright`,
   `python scripts/tool_budget.py`.
+- L3 Native reviews: T1 `e8959a0` review-b1af2c2849b66dc0, T2 `8c94a03` review-ee44e0da257cfff7,
+  T3 `21dcade` review-5a964d53bc0438ee, all approved and acknowledged. T2 advisories R1 and R4-002
+  (WARNING, `trusted_locations.py:459`): the claim-lost branch reads another writer's key with no
+  OSError guard, so an unreadable rival key escapes `add` as a traceback; R3 (create_key failure
+  branch untested), R4-001 (WinDLL prototypes rebuilt per call). Decision: S1 extended to the claim
+  loop, T5 added. T3 advisory R3-001: `docs/02-contracts.md` cites pre-edit line numbers.
