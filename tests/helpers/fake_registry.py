@@ -50,6 +50,16 @@ class FakeRegistry:
         self.add_key(hive, key, values)
         self.writes.append((hive, key, dict(values)))
 
+    def create_key(self, hive: str, key: str) -> bool:
+        """Create *key* and report whether this call created it (S3, mirrors winreg)."""
+        if hive != "HKCU":
+            raise ValueError(f"refusing to create outside HKCU: {hive}")
+        key_id = self._id(hive, key)
+        if key_id in self._keys:
+            return False
+        self.add_key(hive, key)
+        return True
+
     def delete_key(self, hive: str, key: str) -> None:
         """Delete a leaf key, mirroring ``winreg.DeleteKey`` (S9)."""
         if hive != "HKCU":

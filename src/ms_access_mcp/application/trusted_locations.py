@@ -439,18 +439,28 @@ def _write_verified(
     key: str,
     values: dict[str, str | int],
 ) -> _WriteOutcome:
-    """Write ``LocationN`` and re-read it, retrying while another writer holds the key (S6).
+    """Claim ``LocationN`` create-only, write into it, then re-read it (S3, S6).
 
-    Reports the written key, every key it tried, and any lost key that still holds the
-    requested ``Path``: that folder is already trusted through it, so the caller says so
-    instead of deleting a key another writer now owns.
+    Only a key this call created receives the values: a name another writer already
+    took answers "existing", so its values stay untouched and the next free key is
+    tried. The written entry is re-read; if another writer changed it, another claim is
+    attempted while the budget lasts. Reports the written key, every key it tried, and
+    any lost key that still holds the requested ``Path``: that folder is already
+    trusted through it, so the caller says so instead of claiming anything about it.
     """
     tried: list[str] = []
     already_trusted: list[str] = []
     for _attempt in range(_MAX_WRITE_ATTEMPTS):
         name = _next_free_key(registry, key)
-        registry.write_values("HKCU", f"{key}\\{name}", values)
-        stored = registry.values("HKCU", f"{key}\\{name}") or {}
+        entry = f"{key}\\{name}"
+        if not registry.create_key("HKCU", entry):
+            # Another writer owns this name now; never write into someone else's key.
+            tried.append(name)
+            if (registry.values("HKCU", entry) or {}).get("Path") == values["Path"]:
+                already_trusted.append(name)
+            continue
+        registry.write_values("HKCU", entry, values)
+        stored = registry.values("HKCU", entry) or {}
         if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
             return _WriteOutcome(name, tried, already_trusted)
         tried.append(name)

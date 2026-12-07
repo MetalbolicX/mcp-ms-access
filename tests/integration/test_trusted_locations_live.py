@@ -64,3 +64,32 @@ def test_add_check_remove_round_trip_restores_hkcu(tmp_path):
         if added_key is not None:
             registry.delete_key("HKCU", f"{key}\\{added_key}")
     assert _snapshot(registry, key) == before
+
+
+def test_create_key_reports_new_then_existing_on_a_scratch_key():
+    """S3: the create-only claim is real ``REG_CREATED_NEW_KEY`` vs existing.
+
+    Touches only ``HKCU\\Software\\ms-access-mcp-test\\<uuid>`` and deletes it again.
+    """
+    import uuid
+    import winreg
+
+    from ms_access_mcp.backends.office_registry import WinRegistry
+
+    registry = WinRegistry()
+    parent = "Software\\ms-access-mcp-test"
+    key = f"{parent}\\{uuid.uuid4().hex}"
+    try:
+        assert registry.create_key("HKCU", key) is True
+        assert registry.create_key("HKCU", key) is False
+        registry.write_values("HKCU", key, {"Path": "C:\\Temp\\db"})
+        assert registry.values("HKCU", key) == {"Path": "C:\\Temp\\db"}
+    finally:
+        try:
+            registry.delete_key("HKCU", key)
+        except FileNotFoundError:
+            pass
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, parent)
+        except OSError:
+            pass  # already gone, or another test still holds a key below it

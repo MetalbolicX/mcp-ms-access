@@ -124,9 +124,14 @@ user's own entries (`application/trusted_locations.py`, port
   and resolves junctions the same way `add` does, so an entry added through an
   alias can be removed through it. An unreadable Trusted Locations key is a
   clean error too, and nothing is deleted.
-- **`add` verifies its write** — it re-reads `LocationN` after writing; if
-  another writer took the key, it moves to the next free key (at most three
-  attempts) and never reports success for an entry it could not confirm.
+- **`add` claims its key create-only, then verifies the write** — a `LocationN`
+  name is claimed with `RegCreateKeyExW` and the returned disposition decides the
+  outcome: only a key this call created (`REG_CREATED_NEW_KEY`) receives the
+  values, so a key another writer took first (`REG_OPENED_EXISTING_KEY`) keeps
+  its values byte-for-byte and `add` moves to the next free name without writing
+  into it. After writing, `add` re-reads the entry; if another writer changed it,
+  it claims again (at most three attempts) and never reports success for an entry
+  it could not confirm. Claims are HKCU-only, like every other write.
 
 > **Security note:** Trusting a folder lets any code in files there run
 > without a prompt. That is why `add` and `remove` are CLI-only: an MCP agent

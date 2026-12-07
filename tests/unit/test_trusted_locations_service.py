@@ -67,6 +67,14 @@ class TestWinRegistry:
             WinRegistry().write_values(hive, "Software\\ms-access-mcp-test", {"Path": "x"})
 
     @pytest.mark.parametrize("hive", ["HKLM", "HKCR"])
+    def test_create_outside_hkcu_refused(self, hive):
+        """S3: the create-only claim is HKCU-only, like every other write."""
+        from ms_access_mcp.backends.office_registry import WinRegistry
+
+        with pytest.raises(ValueError, match="only HKCU"):
+            WinRegistry().create_key(hive, "Software\\ms-access-mcp-test")
+
+    @pytest.mark.parametrize("hive", ["HKLM", "HKCR"])
     def test_delete_outside_hkcu_refused(self, hive):
         from ms_access_mcp.backends.office_registry import WinRegistry
 
@@ -1163,6 +1171,101 @@ class DescriptionRacingFakeRegistry(FakeRegistry):
         if self.remaining > 0:
             self.remaining -= 1
             super().write_values(hive, key, {"Description": "other"})
+
+
+class ClaimRacingFakeRegistry(FakeRegistry):
+    """Another writer creates the scanned-free key before our claim can win it (S3).
+
+    ``create_key`` reports the key as pre-existing — the answer
+    ``RegCreateKeyExW`` gives with ``REG_OPENED_EXISTING_KEY`` — and seeds it with
+    values this server must never overwrite.
+    """
+
+    OTHER_VALUES: dict[str, str | int] = {
+        "Path": "D:\\SomeoneElse\\",
+        "AllowSubfolders": 1,
+        "Description": "IT",
+        "Date": "1/2/2026 3:04 PM",
+    }
+
+    def __init__(self, claims_lost: int) -> None:
+        super().__init__()
+        self.remaining = claims_lost
+        self.claimed: list[str] = []
+
+    def create_key(self, hive: str, key: str) -> bool:
+        if self.remaining > 0:
+            self.remaining -= 1
+            self.claimed.append(key)
+            # add_key seeds the other writer's key without recording one of our writes.
+            super().add_key(hive, key, self.OTHER_VALUES)
+            return False
+        return super().create_key(hive, key)
+
+
+class TestAddClaimsKeyCreateOnly:
+    """S3: ``add`` writes values only into a LocationN key its own claim created."""
+
+    def test_lost_claim_moves_to_the_next_key_and_leaves_its_values(self, tmp_path):
+        reg = _seed_office(ClaimRacingFakeRegistry(1))
+        folder = _folder(tmp_path)
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["created"] is True
+        assert result.data["key"] == "Location1"
+        assert reg.claimed == [f"{TL}\\Location0"]
+        # Byte-identical: the other writer's key was neither written nor rewritten.
+        assert reg.values("HKCU", f"{TL}\\Location0") == ClaimRacingFakeRegistry.OTHER_VALUES
+        assert [key for _hive, key, _values in reg.writes] == [f"{TL}\\Location1"]
+        assert reg.values("HKCU", f"{TL}\\Location1")["Path"] == folder + "\\"
+
+    def test_never_writes_values_into_a_key_it_did_not_create(self, tmp_path):
+        reg = _seed_office(ClaimRacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert reg.writes == []
+        for index in range(3):
+            assert reg.values("HKCU", f"{TL}\\Location{index}") == (
+                ClaimRacingFakeRegistry.OTHER_VALUES
+            )
+
+    def test_every_lost_claim_keeps_the_attempt_refusal(self, tmp_path):
+        """S6 preserved: the refusal still names the keys tried and stops at three."""
+        reg = _seed_office(ClaimRacingFakeRegistry(3))
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "no verifiable entry" in result.message
+        for name in ("Location0", "Location1", "Location2"):
+            assert name in result.message
+        assert "Location3" not in result.message
+
+
+class TestFakeRegistryCreateKey:
+    """S3: ``create_key`` reports whether this call created the key, HKCU only."""
+
+    def test_missing_key_is_new_then_existing(self):
+        reg = _registry()
+
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is True
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is False
+        assert reg.subkeys("HKCU", TL) == ["Location0"]
+
+    def test_seeded_key_is_not_new_and_keeps_its_values(self):
+        reg = _registry()
+        reg.add_key("HKCU", f"{TL}\\Location0", {"Path": "D:\\JMS\\db"})
+
+        assert reg.create_key("HKCU", f"{TL}\\Location0") is False
+        assert reg.values("HKCU", f"{TL}\\Location0") == {"Path": "D:\\JMS\\db"}
+
+    def test_create_outside_hkcu_refused(self):
+        with pytest.raises(ValueError, match="outside HKCU"):
+            FakeRegistry().create_key("HKLM", f"{TL}\\Location0")
 
 
 class RaisingFakeRegistry(FakeRegistry):
