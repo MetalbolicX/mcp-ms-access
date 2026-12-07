@@ -44,11 +44,11 @@ read errors, fail-open restrictive flag, the add free-key race, and the remainin
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1, S2, S5 (S1/S2 docs) | worker A, test-first | — |
-| T2 | S3, S5 (S3 docs) | worker A after T1 (same files), test-first | — |
-| T3 | S4, S5 (S4 note) | worker B, parallel with T1/T2 (disjoint files), test-first | — |
-| T5 | S1 (claim loop, L3) | worker A, test-first | — |
-| T4 | S1-S5 | gentle-ai-verify (Risk: items 2 and 4) + native review per commit | — |
+| T1 | S1, S2, S5 (S1/S2 docs) | worker A, test-first | `e8959a0` |
+| T2 | S3, S5 (S3 docs) | worker A after T1 (same files), test-first | `8c94a03` |
+| T3 | S4, S5 (S4 note) | worker B, parallel with T1/T2 (disjoint files), test-first | `21dcade`, refs `d5d596f` |
+| T5 | S1 (claim loop, L3) | worker A, test-first | `8202f64` |
+| T4 | S1-S5 | gentle-ai-verify (Risk: items 2 and 4) + native review per commit | reviews done (L3, L4); verify not completed (L4) |
 
 Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write race).
 
@@ -71,4 +71,15 @@ Each task is its own commit. Risk: item 2 (trust guard), item 4 (registry write 
   (WARNING, `trusted_locations.py:459`): the claim-lost branch reads another writer's key with no
   OSError guard, so an unreadable rival key escapes `add` as a traceback; R3 (create_key failure
   branch untested), R4-001 (WinDLL prototypes rebuilt per call). Decision: S1 extended to the claim
-  loop, T5 added. T3 advisory R3-001: `docs/02-contracts.md` cites pre-edit line numbers.
+  loop, T5 added. T3 advisory R3-001: `docs/02-contracts.md` cites pre-edit line numbers (fixed in
+  `d5d596f`).
+- L4 T5 `8202f64` review-de21c6331164ddb2 approved and acknowledged; 2671 passed, 3 skipped. Advisory
+  follow-ups (non-blocking): R3-001 the free-key-scan failure test cannot tell its new guard apart
+  from the earlier user-key read (assert the subkeys call sequence); R4-001 a write failure after a
+  successful claim leaves an empty `LocationN` key behind (best-effort delete of the just-created
+  key). Also open: `remove`'s `delete_key` OSError still escapes as a traceback (outside S1).
+  T4 independent verifier (task mxcu08di-6-0yz5) timed out after 30 min waiting on an unanswered
+  "Allow access outside the session worktree?" prompt; no verdict was produced, so S1-S5 have no
+  independent verification yet. Parent gates on `8202f64`: unit 2671 passed, 3 skipped; ruff,
+  pyright, tool budget pass; opt-in live registry tests 2 passed with no scratch key left;
+  zero `Dispatch("Access.Application")` left in `src/`.
