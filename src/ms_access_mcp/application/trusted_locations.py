@@ -135,6 +135,11 @@ def _unreadable(hive: str, key: str, error: OSError) -> Err:
     return err(f"Trusted Location unreadable: {hive}\\{key} failed with {error}")
 
 
+def _write_failed(hive: str, key: str, error: OSError) -> Err:
+    """A trusted-location key that cannot be written is reported, never raised (S1)."""
+    return err(f"Trusted Location write failed: {hive}\\{key} failed with {error}")
+
+
 def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
     locations: list[dict[str, Any]] = []
     allow_network = False
@@ -427,7 +432,7 @@ def _next_free_key(registry: RegistryPort, key: str) -> str:
 
 
 class _WriteOutcome(NamedTuple):
-    """Result of a verified Trusted Location write (S6)."""
+    """Result of a verified Trusted Location write (S6); a failure is an ``Err`` instead."""
 
     written: str | None
     tried: list[str]
@@ -438,7 +443,7 @@ def _write_verified(
     registry: RegistryPort,
     key: str,
     values: dict[str, str | int],
-) -> _WriteOutcome:
+) -> _WriteOutcome | Err:
     """Claim ``LocationN`` create-only, write into it, then re-read it (S3, S6).
 
     Only a key this call created receives the values: a name another writer already
@@ -447,20 +452,41 @@ def _write_verified(
     attempted while the budget lasts. Reports the written key, every key it tried, and
     any lost key that still holds the requested ``Path``: that folder is already
     trusted through it, so the caller says so instead of claiming anything about it.
+
+    Every registry call in this loop is guarded: an ``OSError`` from the free-key scan,
+    the claim, the other writer's key, the write, or the verifying re-read becomes an
+    ``Err`` naming that key and the error, never a traceback (S1).
     """
     tried: list[str] = []
     already_trusted: list[str] = []
     for _attempt in range(_MAX_WRITE_ATTEMPTS):
-        name = _next_free_key(registry, key)
+        try:
+            name = _next_free_key(registry, key)
+        except OSError as error:
+            return _unreadable("HKCU", key, error)
         entry = f"{key}\\{name}"
-        if not registry.create_key("HKCU", entry):
+        try:
+            claimed = registry.create_key("HKCU", entry)
+        except OSError as error:
+            return _write_failed("HKCU", entry, error)
+        if not claimed:
             # Another writer owns this name now; never write into someone else's key.
             tried.append(name)
-            if (registry.values("HKCU", entry) or {}).get("Path") == values["Path"]:
+            try:
+                rival = registry.values("HKCU", entry) or {}
+            except OSError as error:
+                return _unreadable("HKCU", entry, error)
+            if rival.get("Path") == values["Path"]:
                 already_trusted.append(name)
             continue
-        registry.write_values("HKCU", entry, values)
-        stored = registry.values("HKCU", entry) or {}
+        try:
+            registry.write_values("HKCU", entry, values)
+        except OSError as error:
+            return _write_failed("HKCU", entry, error)
+        try:
+            stored = registry.values("HKCU", entry) or {}
+        except OSError as error:
+            return _unreadable("HKCU", entry, error)
         if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
             return _WriteOutcome(name, tried, already_trusted)
         tried.append(name)
@@ -580,7 +606,10 @@ def add_location(
         "Description": _DESCRIPTION,
         "Date": _access_date(now()),
     }
-    written, tried, already_trusted = _write_verified(registry, key, values)
+    outcome = _write_verified(registry, key, values)
+    if isinstance(outcome, Err):
+        return outcome
+    written, tried, already_trusted = outcome
     if written is None:
         message = (
             f"Trusted Location refused: no verifiable entry for {path!r} after "

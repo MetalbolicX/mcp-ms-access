@@ -256,6 +256,27 @@ class TestAdd:
         assert "Traceback" not in out.err
         assert fake.writes == []
 
+    def test_add_write_failure_is_a_clean_error(self, fake, monkeypatch, addable, capsys):
+        """S1/T5: an OSError from write_values is ``Error:`` + exit 1, no traceback."""
+
+        def boom(hive, key, values):
+            raise OSError("The device is not ready")
+
+        monkeypatch.setattr(fake, "write_values", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "add", str(addable), "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.err.startswith("Error: ")
+        assert (
+            f"Trusted Location write failed: HKCU\\{TL}\\Location0 failed with "
+            "The device is not ready"
+        ) in out.err
+        assert "Traceback" not in out.err
+        assert fake.writes == []
+
 
 
 class TestRemove:

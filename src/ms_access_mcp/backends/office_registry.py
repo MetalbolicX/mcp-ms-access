@@ -6,8 +6,9 @@ user (HKLM) or overriding policy is never this server's decision.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Any, Protocol
 
 __all__ = ["ExpandableStr", "RegistryPort", "WinRegistry"]
 
@@ -53,6 +54,33 @@ def _require_writable(hive: str) -> None:
     if hive != _WRITABLE_HIVE:
         msg = f"Registry writes are allowed only HKCU, not {hive}"
         raise ValueError(msg)
+
+
+@functools.cache
+def _advapi32() -> Any:
+    """``advapi32`` with the prototypes this module uses, resolved once (R4-001).
+
+    The library and its ``RegCreateKeyExW``/``RegCloseKey`` prototypes are built on
+    first use and reused afterwards, so a claim does not re-declare them on every call.
+    """
+    import ctypes
+
+    library = ctypes.WinDLL("advapi32", use_last_error=True)
+    library.RegCreateKeyExW.restype = ctypes.c_long
+    library.RegCreateKeyExW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_ulong,
+        ctypes.c_wchar_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
+    library.RegCloseKey.restype = ctypes.c_long
+    library.RegCloseKey.argtypes = [ctypes.c_void_p]
+    return library
 
 
 class WinRegistry:
@@ -118,21 +146,7 @@ class WinRegistry:
         import winreg
 
         _require_writable(hive)
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        advapi32.RegCreateKeyExW.restype = ctypes.c_long
-        advapi32.RegCreateKeyExW.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_wchar_p,
-            ctypes.c_ulong,
-            ctypes.c_wchar_p,
-            ctypes.c_ulong,
-            ctypes.c_ulong,
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(ctypes.c_ulong),
-        ]
-        advapi32.RegCloseKey.restype = ctypes.c_long
-        advapi32.RegCloseKey.argtypes = [ctypes.c_void_p]
+        advapi32 = _advapi32()
         handle = ctypes.c_void_p()
         disposition = ctypes.c_ulong(_REG_OPENED_EXISTING_KEY)
         code = advapi32.RegCreateKeyExW(

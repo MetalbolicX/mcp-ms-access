@@ -104,11 +104,16 @@ user's own entries (`application/trusted_locations.py`, port
   `add`'s policy refusal. A path ending in an Access file suffix (`.accdb`,
   `.mdb`, `.accde`, `.mde`, `.accdr`, `.laccdb`, `.ldb`) is checked by its folder
   even before the file exists.
-- **Registry read errors are clean errors.** A Trusted Locations key that cannot
+- **Registry errors are clean errors.** A Trusted Locations key that cannot
   be read is reported by all four commands — `list`, `check`, `add` and `remove`
   — as `Trusted Location unreadable: <hive>\<key> failed with <error>`, printed
   as `Error:` on stderr with exit `1`, never a traceback. `add` and `remove`
-  write and delete nothing after such a failure.
+  write and delete nothing after such a read failure. Every registry call in
+  `add`'s claim loop is guarded the same way: a failed `create_key` or
+  `write_values` is reported as `Trusted Location write failed: <hive>\<key>
+  failed with <error>` (the free-key scan, the read of a key another writer owns
+  and the verifying re-read keep the `unreadable` wording), also as `Error:`
+  with exit `1` and no traceback, and no further claim or write happens.
 - **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
   MCP tool exists, and both require `--yes` (exit `2` without it, before any
   registry access). Writes and deletes are limited to HKCU; HKLM and policy
