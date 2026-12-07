@@ -98,11 +98,11 @@ def test_migration_connector_scrubs_error(monkeypatch, marker, error_type):
 
 
 @pytest.mark.parametrize("check,attribute", [
-    (_check_access_com_probe, "Dispatch"),
+    (_check_access_com_probe, "DispatchEx"),
     (_check_ace_provider, "Dispatch"),
     (_check_dao_engine, "Dispatch"),
     (_check_odbc_driver, "drivers"),
-    (_check_deep_access, "Dispatch"),
+    (_check_deep_access, "DispatchEx"),
     (_check_temp_dir_writable, "NamedTemporaryFile"),
 ])
 @pytest.mark.parametrize("marker", MARKERS)

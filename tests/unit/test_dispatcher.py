@@ -300,6 +300,15 @@ class TestComDispatcherIsConnectedDaoOnly:
         assert dispatcher.is_connected() is False
 
 
+def _dispatch_tripwire(prog_id: str) -> object:
+    """Fail the test if production code attaches to a running Access instance."""
+    msg = (
+        "S4: the Access.Application fallback must start a private instance with "
+        f"DispatchEx({prog_id!r}); Dispatch would attach to a running instance"
+    )
+    raise AssertionError(msg)
+
+
 def _make_inline_dispatcher():
     """Build a dispatcher that runs call() synchronously."""
     from ms_access_mcp.backends.dispatcher import ComDispatcher
@@ -342,18 +351,28 @@ class TestComDispatcherCreateDaoDatabase:
     def test_create_dao_database_falls_back_to_access_application(self):
         dispatcher = _make_inline_dispatcher()
         application = MagicMock()
+        private_instances: list[str] = []
 
         def _dispatch(progId: str):
             if progId == "DAO.DBEngine.120":
                 raise OSError("DAO not registered")
+            # S4: never attach to an Access instance the user already has open.
+            return _dispatch_tripwire(progId)
+
+        def _dispatch_ex(progId: str):
+            private_instances.append(progId)
             return application
 
         win32_module = MagicMock()
         win32_module.client.Dispatch.side_effect = _dispatch
+        win32_module.client.DispatchEx.side_effect = _dispatch_ex
 
         with patch.dict(sys.modules, {"win32com": win32_module, "win32com.client": win32_module.client}):
             dispatcher.create_dao_database(r"C:\new\new.accdb")
 
+        # DAO primary keeps plain Dispatch; only Access.Application must be private.
+        assert win32_module.client.Dispatch.call_args_list == [call("DAO.DBEngine.120")]
+        assert private_instances == ["Access.Application"]
         application.NewCurrentDatabase.assert_called_once_with(r"C:\new\new.accdb")
         application.CloseCurrentDatabase.assert_called_once()
         application.Quit.assert_called_once()
@@ -362,19 +381,28 @@ class TestComDispatcherCreateDaoDatabase:
         dispatcher = _make_inline_dispatcher()
         application = MagicMock()
         application.NewCurrentDatabase.side_effect = RuntimeError("Access broken")
+        private_instances: list[str] = []
 
         def _dispatch(progId: str):
             if progId == "DAO.DBEngine.120":
                 raise OSError("DAO not registered")
+            # S4: never attach to an Access instance the user already has open.
+            return _dispatch_tripwire(progId)
+
+        def _dispatch_ex(progId: str):
+            private_instances.append(progId)
             return application
 
         win32_module = MagicMock()
         win32_module.client.Dispatch.side_effect = _dispatch
+        win32_module.client.DispatchEx.side_effect = _dispatch_ex
 
         with patch.dict(sys.modules, {"win32com": win32_module, "win32com.client": win32_module.client}):
-            with pytest.raises(RuntimeError, match="create_dao_database failed"):
+            with pytest.raises(RuntimeError, match="create_dao_database failed") as excinfo:
                 dispatcher.create_dao_database(r"C:\new\new.accdb")
 
+        assert private_instances == ["Access.Application"]
+        assert "Access broken" in str(excinfo.value)
         application.CloseCurrentDatabase.assert_called_once()
         application.Quit.assert_called_once()
 

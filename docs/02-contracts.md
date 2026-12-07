@@ -97,6 +97,18 @@ Session semantics: `connect_access` persists until `disconnect_access`;
 other core tools open per-call sessions closed by decorator
 (`mcp_tools/core.py:73-97,115-119`).
 
+### Private Access instance
+
+Every `Access.Application` activation goes through
+`win32com.client.DispatchEx`, never `Dispatch`: the adapter's open
+(`backends/access/__init__.py:153`), doctor's `access_com` probe and `--deep`
+check (`doctor.py:76,233`), and the `create_dao_database` fallback taken when
+DAO is unavailable (`backends/dispatcher.py:264`). Each call therefore starts
+its own instance instead of attaching to a window the user already has open, so
+the doctor probe never `Quit()`s the user's Access and the create fallback never
+closes the user's database. Plain `Dispatch` stays only for
+`DAO.DBEngine.120` and `ADODB.Connection`, which have no window to share.
+
 ## CLI command catalogue
 
 `build_parser` (`cli.py:1826-1860`) registers 22 command families. Global

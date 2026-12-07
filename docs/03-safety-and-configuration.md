@@ -59,7 +59,10 @@ declare their own read intent (`com_read_only`) to the session registry, and a
 declared intent always wins over the session's `readonly` flag
 (`backends/access/__init__.py`). Every open starts a private Access instance
 (`DispatchEx`) that is never shared with another session, so a read-only open's
-setting cannot carry into a later write. `open_form` and `close_form` open their
+setting cannot carry into a later write. The same private instance is used by
+`doctor`'s Access probe and `--deep` check and by `create_dao_database`'s Access
+fallback, so diagnostics never attach to, or `Quit()`, an Access window the user
+already has open. `open_form` and `close_form` open their
 session read-only, so neither startup code nor the form's own event code runs
 when they open the database. A reconnect keeps the same read intent as the
 first open, including the read-only ODBC handle.

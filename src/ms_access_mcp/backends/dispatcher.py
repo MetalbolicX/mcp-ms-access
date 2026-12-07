@@ -259,9 +259,10 @@ class ComDispatcher:
             except Exception as e:
                 dao_error = e
 
-            # Fallback: Access.Application.NewCurrentDatabase
+            # Fallback: Access.Application.NewCurrentDatabase. DispatchEx starts a
+            # private instance (S4): never attach to, or Quit, a user's open Access.
             try:
-                application = win32com.client.Dispatch("Access.Application")
+                application = win32com.client.DispatchEx("Access.Application")
                 application.NewCurrentDatabase(db_path)
             except Exception as access_error:
                 msg = (
