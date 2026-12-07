@@ -20,7 +20,7 @@ from mcp.types import CallToolResult
 
 from ..application.maintenance import MaintenanceUseCases
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -33,13 +33,14 @@ class _ToolSession:
         self.stack = ExitStack()
         self.database = None
 
-    def open(self):
+    def open(self, *, com_read_only: bool | None = None):
         if self.database is None:
             self.database = self.stack.enter_context(
                 registry.open_session(
                     self.path,
                     backend="com",
                     readonly=True,
+                    com_read_only=com_read_only,
                     allowed_dirs=allowed_dirs_from_env(),
                 )
             )
@@ -70,7 +71,9 @@ def _connected_compact_tool(function: Callable[..., Any]) -> Callable[..., Any]:
 def _new_maintenance(readonly: bool = True) -> MaintenanceUseCases:
     session = _active_session.get()
     if session is not None:
-        database = session.open()
+        # com_read_only carries this tool's own read intent to the Access COM open;
+        # the session's readonly flag keeps its existing meaning.
+        database = session.open(com_read_only=readonly)
         return MaintenanceUseCases(
             adapter=database._get_adapter(),  # noqa: SLF001 - the registry-owned DB session manages this adapter
             readonly=readonly,
@@ -288,50 +291,64 @@ _TOOLS: ToolRegistry = {
     "maintenance_backup": (
         maintenance_backup,
         "Create a timestamped backup of the database file.",
+        DESTRUCTIVE,
     ),
     "maintenance_dev_copy_status": (
         maintenance_dev_copy_status,
         "Check whether an active dev copy exists and return its manifest.",
+        READ_ONLY,
     ),
     "maintenance_dev_copy_create": (
         maintenance_dev_copy_create,
         "Create a development copy of the production database.",
+        ADDITIVE,
     ),
     "maintenance_dev_copy_deploy": (
         maintenance_dev_copy_deploy,
         "Deploy the dev copy over the production database (destructive).",
+        DESTRUCTIVE,
     ),
     "maintenance_discard_dev_copy": (
         maintenance_discard_dev_copy,
         "Discard the active dev copy without deploying to production.",
+        DESTRUCTIVE,
     ),
     "maintenance_compact_repair": (
         maintenance_compact_repair,
         "Compact, repair, or compact-and-repair the database (destructive).",
+        DESTRUCTIVE,
     ),
     "maintenance_diagnose_environment": (
         maintenance_diagnose_environment,
         "Run environment diagnostics and return check results.",
+        READ_ONLY,
     ),
     "maintenance_trusted_locations_list": (
         maintenance_trusted_locations_list,
         "List every Access Trusted Location Access honours (read-only).",
+        READ_ONLY,
     ),
     "maintenance_trusted_locations_check": (
         maintenance_trusted_locations_check,
         "Report whether a folder (or a file's folder) is an Access Trusted Location (read-only).",
+        READ_ONLY,
     ),
     "maintenance_repair_with_access_cli": (
         maintenance_repair_with_access_cli,
         "Repair database via msaccess.exe /compact CLI (Rung 3, confirm required).",
+        # Writes a fixed temp target that a repeat run overwrites (application/maintenance.py:521).
+        OVERWRITE,
     ),
     "maintenance_salvage_database": (
         maintenance_salvage_database,
         "Salvage data from a corrupt .accdb by copying tables to a fresh DB (Rung 4, confirm required).",
+        DESTRUCTIVE,
     ),
     "convert_legacy_database": (
         convert_legacy_database,
         "Convert an Access 95/97 (Jet 3) .mdb to Jet 4 format via 32-bit JRO bridge.",
+        # No destination-exists guard; JRO behavior on an existing dst is unverified (worst case).
+        OVERWRITE,
     ),
 }
 
@@ -339,6 +356,7 @@ _connected_compact_repair = _connected_compact_tool(maintenance_compact_repair)
 _TOOLS["maintenance_compact_repair"] = (
     _connected_compact_repair,
     _TOOLS["maintenance_compact_repair"][1],
+    _TOOLS["maintenance_compact_repair"][2],
 )
 maintenance_compact_repair = _connected_compact_repair
 

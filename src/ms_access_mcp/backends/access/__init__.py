@@ -11,13 +11,19 @@ Behavior invariants:
   - Teardown uses existing dispatcher (adapter.disconnect() → dispatcher.shutdown())
   - set_vba_code / compile_vba / vba_replace_procedure wrapped in _trusted_locations_wrap
   - compile_vba starts the PID-scoped dialog-killer daemon and stops it before returning
+  - connect starts a private Access instance with DispatchEx (never Dispatch), so no
+    session can inherit another session's automation security (S12)
+  - A read-only open sets AutomationSecurity=3 before OpenCurrentDatabase, so AutoExec
+    macros and startup-form code never run inside a read tool (S11)
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 from ...errors import AccessBackendError, AccessObjectNotFoundError
@@ -30,6 +36,57 @@ logger = logging.getLogger(__name__)
 
 # Compile command IDs by Access version (most likely first)
 _COMPILE_CMD_IDS = [301, 206, 317, 232]
+
+# ``msoAutomationSecurityForceDisable``: no macro or startup-form code runs when the
+# database is opened. Set before OpenCurrentDatabase on every read-only open.
+AUTOMATION_SECURITY_FORCE_DISABLE = 3
+
+# Read-only intent for the Access COM open on this context. The session registry sets it
+# around the shared ``DatabaseUseCases.open_database`` call, because that opener is
+# backend-agnostic and must stay unchanged for ODBC/DAO (see S10's separate opt-in);
+# the Access adapter consumes it on the caller thread, before it dispatches the open to
+# the STA thread. ``None`` means "no declared intent": ``default_com_read_only_open``
+# replaces that with the session's read-only policy, while a declared value wins.
+_com_open_read_only: ContextVar[bool | None] = ContextVar(
+    "access_com_open_read_only", default=None
+)
+
+
+@contextmanager
+def com_read_only_open(read_only: bool | None) -> Iterator[None]:
+    """Declare the read-only intent for the next Access COM open in this context.
+
+    Scoped to the open call only: the value is reset on exit, so it never leaks into a
+    later session's open on the same thread or dispatcher.
+    """
+    token = _com_open_read_only.set(read_only)
+    try:
+        yield
+    finally:
+        _com_open_read_only.reset(token)
+
+
+@contextmanager
+def default_com_read_only_open(read_only: bool) -> Iterator[None]:
+    """Declare ``read_only`` for the next COM open only if no intent is declared yet.
+
+    The backend-agnostic ``DatabaseUseCases.open_database`` opener uses this to supply
+    the session's read-only policy as the COM intent, so core read tools get
+    ``AutomationSecurity`` force-disabled (S11). An intent the caller already declared
+    always wins: automation/versioning/maintenance write tools run on ``readonly=True``
+    sessions but declare ``com_read_only=False``, and overriding that would force-disable
+    startup code for a write -- a regression S11 forbids ("Writable sessions keep the
+    current behavior"). Reset on exit, so the value never leaks to a later open.
+    """
+    if _com_open_read_only.get() is not None:
+        yield
+        return
+    token = _com_open_read_only.set(read_only)
+    try:
+        yield
+    finally:
+        _com_open_read_only.reset(token)
+
 
 # Backward-compatible alias to the captured SaveAsText macro dialect.
 _MACRO_TEMPLATE = macros._MACRO_TEMPLATE
@@ -73,16 +130,30 @@ class AccessAdapter:
     # ------------------------------------------------------------------ #
 
     def connect(self, db_path: str | None = None, password: str = "") -> None:
-        """Connect to Access.Application in hidden mode and open the database."""
+        """Connect to Access.Application in hidden mode and open the database.
+
+        The open starts a private instance (``DispatchEx``), so the adapter never
+        attaches to a running Access and no ``AutomationSecurity`` level can carry
+        between sessions (S12). A read-only open (declared through
+        :func:`com_read_only_open`) force-disables automation security before the open,
+        so AutoExec macros and startup-form code cannot run inside a read tool; a
+        writable open keeps today's call sequence and never touches
+        ``AutomationSecurity``.
+        """
         target = db_path if db_path is not None else self._db_path
+        # Resolved on the caller thread; the value is a plain bool inside ``_do``.
+        read_only = _com_open_read_only.get() is True
         self._dispatcher.start()
         self._dispatcher.set_db_path(target)
 
         def _do() -> None:
             import win32com.client  # type: ignore[import-not-found]
 
-            app = win32com.client.Dispatch("Access.Application")
+            # DispatchEx: a private instance per open, never an existing one (S12).
+            app = win32com.client.DispatchEx("Access.Application")
             app.Visible = False
+            if read_only:
+                app.AutomationSecurity = AUTOMATION_SECURITY_FORCE_DISABLE
             try:
                 app.OpenCurrentDatabase(target, False, password)
             except Exception:

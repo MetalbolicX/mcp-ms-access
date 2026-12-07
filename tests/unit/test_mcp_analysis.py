@@ -82,7 +82,7 @@ class TestParamValidation:
 
     def test_analyze_query_rejects_empty_params(self):
         """analyze_query with {} returns 'sql parameter is required'."""
-        fn, _desc = analysis._TOOLS["analyze_query"]
+        fn, _desc, _ann = analysis._TOOLS["analyze_query"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "sql parameter is required" in result.content[0].text
@@ -96,7 +96,7 @@ class TestParamValidation:
             return {"success": True, "connection_name": kwargs.get("connection_name")}
 
         monkeypatch.setattr(analysis.QueryAnalyzerService, "analyze", fake_analyze)
-        fn, _desc = analysis._TOOLS["analyze_query"]
+        fn, _desc, _ann = analysis._TOOLS["analyze_query"]
 
         result = fn(
             path="ignored-by-fake-session",
@@ -109,7 +109,7 @@ class TestParamValidation:
 
     def test_generate_sql_rejects_empty_params(self):
         """generate_sql with {} returns is_error (output_path required)."""
-        fn, _desc = analysis._TOOLS["generate_sql"]
+        fn, _desc, _ann = analysis._TOOLS["generate_sql"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
 
@@ -119,7 +119,7 @@ class TestBehavioralNoCom:
 
     def test_get_er_diagram_rejects_disallowed_database_path(self):
         """The wrapper rejects a disallowed database path before dispatch."""
-        fn, _desc = analysis._TOOLS["get_er_diagram"]
+        fn, _desc, _ann = analysis._TOOLS["get_er_diagram"]
         result = fn(path="dummy.mdb", params={}, confirm=False)
         assert result.is_error is True
         assert "Path not allowed" in result.content[0].text
@@ -141,7 +141,7 @@ class TestBehavioralNoCom:
         monkeypatch.setattr(BackendSelector, "get_adapter", lambda **_kwargs: FakeAdapter())
         database_path = tmp_path / "db.accdb"
         database_path.write_bytes(b"fake database")
-        fn, _desc = analysis._TOOLS["generate_sql"]
+        fn, _desc, _ann = analysis._TOOLS["generate_sql"]
         result = fn(
             path=str(database_path),
             params={"output_path": "<nonexistent>.sql"},

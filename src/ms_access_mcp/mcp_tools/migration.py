@@ -20,7 +20,7 @@ from ..models.migration import (
     UploadSchemaParams,
 )
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolRegistry, networked, register_tools
 from ._session_registry import registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -207,18 +207,22 @@ _TOOLS: ToolRegistry = {
     "extract_schema": (
         extract_schema,
         "Extract schema from an Access database for migration.",
+        READ_ONLY,
     ),
     "upload_schema": (
         upload_schema,
         "Upload schema to a target database. Requires confirm=True.",
+        networked(ADDITIVE),
     ),
     "transfer_data": (
         transfer_data,
         "Transfer data from Access to target database. Requires confirm=True.",
+        networked(DESTRUCTIVE),
     ),
     "get_migration_status": (
         get_migration_status,
         "Get the status of a migration job.",
+        READ_ONLY,
     ),
 }
 

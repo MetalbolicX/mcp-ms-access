@@ -35,6 +35,11 @@ from .db_admin import set_database_property as _set_db_prop
 from .db_analysis import generate_sql as _gen_sql
 from .db_analysis import get_er_diagram as _get_er
 from .db_export import export_data as _export_data
+from .sql_builder import is_read_query
+
+# Refusal message for a non-read statement on a read-only session (S10). The text is
+# part of the tool contract: callers match it verbatim, so it must not drift.
+READ_ONLY_QUERY_ERROR = "Only SELECT queries are allowed on a read-only connection"
 
 # =============================================================================
 # Result Envelopes — re-exported from the shared kernel (errors module)
@@ -174,26 +179,40 @@ class DatabaseUseCases:
 
             # Rung 1 retry: if lock signature + stale .ldb exists, retry up to 3x
             lock_file = _get_lock_file(db_path)
-            for attempt in range(4):  # 1 initial + 3 retries
-                try:
-                    if password:
-                        self._adapter.connect(db_path, password=password)
-                    else:
-                        self._adapter.connect(db_path)
-                    break  # connected successfully
-                except Exception as conn_err:  # noqa: PERF203 — retry loop is intentional
-                    error_msg = str(conn_err).lower()
-                    lock_patterns = ["could not use", "file already in use", "locked", "cannot open"]
-                    is_lock_error = any(p in error_msg for p in lock_patterns)
-                    is_last_attempt = attempt >= 3
+            # A read-only session must not hold a writable driver handle. Only backends
+            # that declare support receive the extra keyword, so every other backend's
+            # connect call stays byte-identical.
+            connect_kwargs: dict[str, Any] = {}
+            if password:
+                connect_kwargs["password"] = password
+            if getattr(self._adapter, "SUPPORTS_READONLY_CONNECT", False):
+                connect_kwargs["readonly"] = self._policy.readonly
+            # Core tools open through this shared, backend-agnostic opener and declare no
+            # Access COM intent of their own, so supply the session's read-only policy as
+            # the intent: a read-only session force-disables AutomationSecurity before
+            # ``OpenCurrentDatabase`` (S11). An intent the caller already declared -- the
+            # write tools that run on ``readonly=True`` sessions -- always wins, so this
+            # never force-disables startup code for a write. Non-COM backends ignore it.
+            from ..backends.access import default_com_read_only_open
 
-                    if is_last_attempt or not (is_lock_error and lock_file and Path(lock_file).exists()):  # type: ignore[arg-type]
-                        # Non-lock error, or lock but exhausted retries
-                        raise
+            with default_com_read_only_open(self._policy.readonly):
+                for attempt in range(4):  # 1 initial + 3 retries
+                    try:
+                        self._adapter.connect(db_path, **connect_kwargs)
+                        break  # connected successfully
+                    except Exception as conn_err:  # noqa: PERF203 — retry loop is intentional
+                        error_msg = str(conn_err).lower()
+                        lock_patterns = ["could not use", "file already in use", "locked", "cannot open"]
+                        is_lock_error = any(p in error_msg for p in lock_patterns)
+                        is_last_attempt = attempt >= 3
 
-                    import time as _time
+                        if is_last_attempt or not (is_lock_error and lock_file and Path(lock_file).exists()):
+                            # Non-lock error, or lock but exhausted retries
+                            raise
 
-                    _time.sleep(0.25)
+                        import time as _time
+
+                        _time.sleep(0.25)
 
             self._db_path = db_path
             self._connections[self._active_connection] = self._adapter
@@ -594,7 +613,14 @@ class DatabaseUseCases:
             Ok with rows and rowcount, or Err. A backend ``QueryResult`` that
             reports ``success=False`` is propagated as ``Err`` with a sanitized
             message, never as a successful empty ``Ok``.
+
+        A read-only session only accepts read statements: anything else is rejected
+        with ``READ_ONLY_QUERY_ERROR`` before the adapter is asked to run anything, so
+        a write-shaped statement can never execute (even provisionally) in-session.
+        Writable sessions are unchanged.
         """
+        if self._policy.readonly and not is_read_query(sql):
+            return _err(READ_ONLY_QUERY_ERROR)
         adapter = self._get_adapter(connection_name)
         if adapter is None:
             return _err("Not connected")

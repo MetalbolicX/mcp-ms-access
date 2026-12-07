@@ -11,12 +11,13 @@ import ntpath
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from ..backends.office_registry import RegistryPort
+from ..backends.office_registry import ExpandableStr, RegistryPort
 from ..errors import Err, Ok, err, ok
 from ..safety import is_path_allowed
 
@@ -34,12 +35,34 @@ OFFICE_VERSIONS = ("16.0", "15.0", "14.0")
 _SECURITY = "Access\\Security\\Trusted Locations"
 _DESCRIPTION = "ms-access-mcp"
 _ENV_PATTERN = re.compile(r"%([^%]+)%")
+# The names ntpath.expandvars documents for a %name% token: letters, digits, ``_`` and ``-``
+# (cpython Lib/ntpath.py:376, the comment above ``_varpattern``). Only such a token is a
+# variable Office would fail to expand; anything else is ordinary path text such as "50% off".
+_VAR_TOKEN = re.compile(r"%[A-Za-z0-9_-]+%")
+# Character categories that must not hide a network path: format, control and space separators.
+_IGNORABLE_CATEGORIES = frozenset({"Cc", "Cf", "Zs"})
+# A registry flag string is an ASCII decimal integer, optionally signed (S3).
+_FLAG_PATTERN = re.compile(r"[+-]?[0-9]+")
+# Suffixes that name a database file, so the folder to check is its parent (S4).
+_ACCESS_SUFFIXES = frozenset({".accdb", ".mdb", ".accde", ".mde", ".accdr", ".laccdb", ".ldb"})
+# GetDriveTypeW answers: a drive mounted from a network share.
+DRIVE_REMOTE = 4
+# A trusted-location write is re-read and retried this many times before it is refused (S6).
+_MAX_WRITE_ATTEMPTS = 3
 
 
 def detect_office_version(registry: RegistryPort) -> Ok | Err:
-    """Return the first Office version whose HKCU Access key exists."""
+    """Return the first Office version whose HKCU Access key exists.
+
+    A key that cannot be read is an ``Err`` naming it and the error, never an exception (S7).
+    """
     for version in OFFICE_VERSIONS:
-        if registry.subkeys("HKCU", f"Software\\Microsoft\\Office\\{version}\\Access") is not None:
+        probed = f"Software\\Microsoft\\Office\\{version}\\Access"
+        try:
+            found = registry.subkeys("HKCU", probed) is not None
+        except OSError as error:
+            return err(f"Microsoft Access settings unreadable: HKCU\\{probed} failed with {error}")
+        if found:
             return ok(data=version)
     return err(
         "Microsoft Access settings not found: no HKCU\\Software\\Microsoft\\Office\\<ver>\\Access "
@@ -65,31 +88,62 @@ def _sources(version: str) -> list[tuple[str, str, str]]:
 
 
 def _flag(values: dict[str, str | int] | None, name: str) -> bool | None:
+    """Registry flag: on for a non-zero integer or an ASCII-decimal integer string (S3)."""
     if not values or name not in values:
         return None
-    return bool(values[name])
+    value = values[name]
+    if isinstance(value, str):
+        text = value.strip()
+        if not _FLAG_PATTERN.fullmatch(text):
+            return False
+        return bool(int(text))
+    return bool(value)
 
 
-def _read(registry: RegistryPort, version: str) -> dict[str, Any]:
+def _is_on(values: dict[str, str | int] | None, name: str) -> bool:
+    """Flag value read with :func:`_flag`, defaulting to off when the value is absent."""
+    return _flag(values, name) is True
+
+
+def _registry_path(value: str) -> str:
+    """Office expands ``%VAR%`` only in a ``REG_EXPAND_SZ`` value; ``REG_SZ`` is literal (S2)."""
+    return os.path.expandvars(value) if isinstance(value, ExpandableStr) else value
+
+
+def _unreadable(hive: str, key: str, error: OSError) -> Err:
+    """A trusted-location key that cannot be read is reported, never raised (S7)."""
+    return err(f"Trusted Location unreadable: {hive}\\{key} failed with {error}")
+
+
+def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
     locations: list[dict[str, Any]] = []
     allow_network = False
     disabled = False
     for label, hive, key in _sources(version):
-        root_values = registry.values(hive, key)
+        try:
+            root_values = registry.values(hive, key)
+            names = registry.subkeys(hive, key) or []
+        except OSError as error:
+            return _unreadable(hive, key, error)
         if label.endswith("-policy"):
             disabled = disabled or bool(_flag(root_values, "AllLocationsDisabled"))
         network = _flag(root_values, "AllowNetworkLocations")
         if network is not None:
             allow_network = network if label.endswith("-policy") else (allow_network or network)
-        for name in registry.subkeys(hive, key) or []:
-            values = registry.values(hive, f"{key}\\{name}") or {}
-            if not isinstance(values.get("Path"), str):
+        for name in names:
+            entry = f"{key}\\{name}"
+            try:
+                values = registry.values(hive, entry) or {}
+            except OSError as error:
+                return _unreadable(hive, entry, error)
+            stored = values.get("Path")
+            if not isinstance(stored, str):
                 continue
             locations.append({
                 "hive": label,
                 "key": name,
-                "path": os.path.expandvars(str(values["Path"])),
-                "allow_subfolders": bool(values.get("AllowSubfolders", 0)),
+                "path": _registry_path(stored),
+                "allow_subfolders": _is_on(values, "AllowSubfolders"),
                 "description": str(values.get("Description", "")),
                 "date": str(values.get("Date", "")),
             })
@@ -108,7 +162,10 @@ def list_locations(registry: RegistryPort) -> Ok | Err:
     version = detect_office_version(registry)
     if isinstance(version, Err):
         return version
-    return ok(data=_read(registry, version.data))
+    state = _read(registry, version.data)
+    if isinstance(state, Err):
+        return state
+    return ok(data=state)
 
 
 def _windows_long_path(value: str) -> str:
@@ -122,23 +179,78 @@ def _windows_long_path(value: str) -> str:
     return buffer.value if 0 < length < len(buffer) else value
 
 
-def normalize(value: str, long_path: Callable[[str], str] = _windows_long_path) -> str:
+def normalize(
+    value: str,
+    long_path: Callable[[str], str] = _windows_long_path,
+    *,
+    expand: bool = True,
+) -> str:
     """Comparison key for a folder: long names, no trailing separator, case-folded."""
-    expanded = ntpath.normpath(long_path(os.path.expandvars(value)))
+    source = os.path.expandvars(value) if expand else value
+    expanded = ntpath.normpath(long_path(source))
     return ntpath.normcase(expanded).rstrip("\\")
 
 
 def _folder_of(path: str) -> str:
+    """Parent folder when *path* names a file, otherwise the path itself (S4)."""
     # An unreachable share raises instead of answering; treat it as a folder path.
     try:
         is_file = Path(path).is_file()
     except OSError:
         is_file = False
+    if not is_file:
+        is_file = ntpath.splitext(path)[1].casefold() in _ACCESS_SUFFIXES
     return str(Path(path).parent) if is_file else path
 
 
+def _drive_type(path: str) -> int:
+    """Windows drive type of *path*'s drive; ``0`` (unknown) when it cannot be read."""
+    if sys.platform != "win32":
+        return 0
+    drive = ntpath.splitdrive(ntpath.normpath(_strip_invisible(path)))[0]
+    if not drive or _is_unc(drive):
+        return 0
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetDriveTypeW(drive + "\\"))
+    except Exception:  # noqa: BLE001 - any failure makes the drive count as local (S1)
+        return 0
+
+
+def _is_ignorable(character: str) -> bool:
+    """Whether a leading/trailing character cannot make a path non-network (S1)."""
+    return character.isspace() or unicodedata.category(character) in _IGNORABLE_CATEGORIES
+
+
+def _strip_invisible(value: str) -> str:
+    """Drop leading and trailing whitespace and invisible format/control characters (S1)."""
+    start = 0
+    end = len(value)
+    while start < end and _is_ignorable(value[start]):
+        start += 1
+    while end > start and _is_ignorable(value[end - 1]):
+        end -= 1
+    return value[start:end]
+
+
+def _is_network(path: str, drive_type: Callable[[str], int] = _drive_type) -> bool:
+    """A UNC path, or a drive Windows reports as remote, is a network location (S1).
+
+    Whitespace and invisible characters around the path are ignored, so a padded stored
+    ``Path`` cannot slip past the gate.
+    """
+    normalized = ntpath.normpath(_strip_invisible(path))
+    if _is_unc(normalized):
+        return True
+    try:
+        return drive_type(normalized) == DRIVE_REMOTE
+    except Exception:  # noqa: BLE001 - an unreadable drive type counts as local (S1)
+        return False
+
+
 def _matches(target: str, location: dict[str, Any], long_path: Callable[[str], str]) -> bool:
-    base = normalize(location["path"], long_path)
+    base = normalize(location["path"], long_path, expand=False)
     return target == base or (location["allow_subfolders"] and target.startswith(base + "\\"))
 
 
@@ -147,17 +259,20 @@ def check_path(
     path: str,
     *,
     long_path: Callable[[str], str] = _windows_long_path,
+    drive_type: Callable[[str], int] = _drive_type,
 ) -> Ok | Err:
     """Report whether *path* (or a file's folder) is inside a Trusted Location."""
     version = detect_office_version(registry)
     if isinstance(version, Err):
         return version
     state = _read(registry, version.data)
+    if isinstance(state, Err):
+        return state
     folder = _folder_of(path)
     target = normalize(folder, long_path)
     match = None
     for location in state["locations"]:
-        if location["path"].startswith("\\\\") and not state["allow_network_locations"]:
+        if not state["allow_network_locations"] and _is_network(location["path"], drive_type):
             continue
         if _matches(target, location, long_path):
             match = location
@@ -213,7 +328,8 @@ def _expand_vars(value: str, env: Mapping[str, str] | None) -> str:
 
 
 def _is_unc(path: str) -> bool:
-    return path.startswith(("\\\\", "//"))
+    """True for a UNC path (either slash style), ignoring invisible padding (S1)."""
+    return _strip_invisible(path).startswith(("\\\\", "//"))
 
 
 def _is_drive_root(path: str) -> bool:
@@ -267,6 +383,39 @@ def _next_free_key(registry: RegistryPort, key: str) -> str:
     return f"Location{index}"
 
 
+class _WriteOutcome(NamedTuple):
+    """Result of a verified Trusted Location write (S6)."""
+
+    written: str | None
+    tried: list[str]
+    already_trusted: list[str]
+
+
+def _write_verified(
+    registry: RegistryPort,
+    key: str,
+    values: dict[str, str | int],
+) -> _WriteOutcome:
+    """Write ``LocationN`` and re-read it, retrying while another writer holds the key (S6).
+
+    Reports the written key, every key it tried, and any lost key that still holds the
+    requested ``Path``: that folder is already trusted through it, so the caller says so
+    instead of deleting a key another writer now owns.
+    """
+    tried: list[str] = []
+    already_trusted: list[str] = []
+    for _attempt in range(_MAX_WRITE_ATTEMPTS):
+        name = _next_free_key(registry, key)
+        registry.write_values("HKCU", f"{key}\\{name}", values)
+        stored = registry.values("HKCU", f"{key}\\{name}") or {}
+        if stored.get("Path") == values["Path"] and stored.get("Description") == values["Description"]:
+            return _WriteOutcome(name, tried, already_trusted)
+        tried.append(name)
+        if stored.get("Path") == values["Path"]:
+            already_trusted.append(name)
+    return _WriteOutcome(None, tried, already_trusted)
+
+
 def add_location(
     registry: RegistryPort,
     path: str,
@@ -293,6 +442,13 @@ def add_location(
         return err(f"Trusted Location refused: {path!r} is a drive root, not a folder")
 
     expanded = _expand_vars(raw, source)
+    leftover = _VAR_TOKEN.search(expanded)
+    if leftover:
+        # Office shows a REG_SZ entry holding %VAR% as unavailable, so never write one (S2).
+        return err(
+            f"Trusted Location refused: {path!r} still contains the environment variable "
+            f"{leftover.group(0)}; Office would treat that entry as unavailable"
+        )
     folder = Path(expanded)
     if not folder.exists():
         return err(f"Trusted Location refused: {path!r} does not exist")
@@ -345,7 +501,7 @@ def add_location(
     for name, values in _hkcu_entries(registry, version.data):
         if normalize(str(values["Path"]), long_path) != target:
             continue
-        existing_subfolders = bool(values.get("AllowSubfolders", 0))
+        existing_subfolders = _is_on(values, "AllowSubfolders")
         if existing_subfolders == bool(allow_subfolders):
             return ok(data={
                 "key": name,
@@ -359,15 +515,33 @@ def add_location(
             f"AllowSubfolders={1 if existing_subfolders else 0}; remove it first to change it"
         )
 
-    name = _next_free_key(registry, key)
     values: dict[str, str | int] = {
         "Path": ntpath.normpath(expanded).rstrip("\\") + "\\",
         "AllowSubfolders": 1 if allow_subfolders else 0,
         "Description": _DESCRIPTION,
         "Date": _access_date(now()),
     }
-    registry.write_values("HKCU", f"{key}\\{name}", values)
-    return ok(data={"key": name, "path": values["Path"], "values": values, "created": True})
+    written, tried, already_trusted = _write_verified(registry, key, values)
+    if written is None:
+        message = (
+            f"Trusted Location refused: no verifiable entry for {path!r} after "
+            f"{_MAX_WRITE_ATTEMPTS} attempts (tried {', '.join(tried)} under HKCU\\{key})"
+        )
+        if already_trusted:
+            message += (
+                f"; {', '.join(already_trusted)} still hold that Path, so the folder is "
+                "already trusted through them"
+            )
+        return err(message)
+    data: dict[str, Any] = {
+        "key": written,
+        "path": values["Path"],
+        "values": values,
+        "created": True,
+    }
+    if already_trusted:
+        data["already_trusted"] = list(already_trusted)
+    return ok(data=data)
 
 
 def remove_location(
@@ -375,12 +549,16 @@ def remove_location(
     path: str,
     *,
     force: bool = False,
+    env: Mapping[str, str] | None = None,
     long_path: Callable[[str], str] = _windows_long_path,
 ) -> Ok | Err:
-    """Remove this user's Trusted Location for *path* (S6).
+    """Remove this user's Trusted Location for *path* (S5).
 
     Only an HKCU entry for exactly that folder is ever deleted, and only when it carries
-    this server's description unless *force* is set. HKLM and policy entries stay.
+    this server's description unless *force* is set. HKLM and policy entries stay. The
+    input is resolved like :func:`add_location` resolves it: ``%VAR%`` from *env* is
+    expanded, an existing junction/symlink is followed, and the result is normalized, so
+    a folder added through an alias can be removed through that same alias.
     """
     raw = (path or "").strip()
     if not raw:
@@ -389,7 +567,7 @@ def remove_location(
     if isinstance(version, Err):
         return version
 
-    target = normalize(raw, long_path)
+    target = _resolved_key(_expand_vars(raw, _environment(env)), long_path)
     key = user_key(version.data)
     for name, values in _hkcu_entries(registry, version.data):
         if normalize(str(values["Path"]), long_path) != target:

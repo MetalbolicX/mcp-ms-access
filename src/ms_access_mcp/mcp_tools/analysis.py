@@ -19,7 +19,7 @@ from ..application.documentation_render import ReportDoc, render_document
 from ..application.documentation_runtime import run_documentation_inspection
 from ..application.documentation_save import DocumentationSaveService, DocumentationWritePolicy
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -273,28 +273,43 @@ _TOOLS: ToolRegistry = {
         get_er_diagram,
         "Get the database schema as nodes and edges for ER diagram visualization. "
         "Returns tables as nodes with columns, record counts, and relationships as edges.",
+        READ_ONLY,
     ),
     "analyze_query": (
         analyze_query,
         "Analyze query performance and return complexity, timing, and schema analysis. "
         "Supports structural analysis (dry_run) and execution timing.",
+        READ_ONLY,
     ),
     "generate_sql": (
         generate_sql,
         "Generate SQL DDL script for the database schema. "
         "Writes ALTER/CREATE statements to the specified output path.",
+        OVERWRITE,
     ),
 }
 
-for _tool_name, (_tool, _description) in tuple(_TOOLS.items()):
+for _tool_name, (_tool, _description, _annotations) in tuple(_TOOLS.items()):
     _wrapped_tool = _connected_tool(_tool)
-    _TOOLS[_tool_name] = (_wrapped_tool, _description)
+    _TOOLS[_tool_name] = (_wrapped_tool, _description, _annotations)
     globals()[_tool.__name__] = _wrapped_tool
 
 _DOCUMENTATION_TOOLS: ToolRegistry = {
-    "documentation_inspect": (documentation_inspect, "Inspect Access metadata into documentation evidence."),
-    "documentation_render": (documentation_render, "Render documentation evidence as Markdown."),
-    "documentation_save": (documentation_save, "Save a rendered report with explicit authorization."),
+    "documentation_inspect": (
+        documentation_inspect,
+        "Inspect Access metadata into documentation evidence.",
+        ADDITIVE,
+    ),
+    "documentation_render": (
+        documentation_render,
+        "Render documentation evidence as Markdown.",
+        READ_ONLY,
+    ),
+    "documentation_save": (
+        documentation_save,
+        "Save a rendered report with explicit authorization.",
+        OVERWRITE,
+    ),
 }
 
 

@@ -13,7 +13,7 @@ from mcp.types import CallToolResult
 
 from ..application.automation import AutomationUseCases
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -28,13 +28,14 @@ class _ToolSession:
         self.stack = ExitStack()
         self.database = None
 
-    def open(self, *, backend: str, readonly: bool = True):
+    def open(self, *, backend: str, readonly: bool = True, com_read_only: bool | None = None):
         if self.database is None:
             self.database = self.stack.enter_context(
                 registry.open_session(
                     self.path,
                     backend=backend,
                     readonly=readonly,
+                    com_read_only=com_read_only,
                     allowed_dirs=allowed_dirs_from_env(),
                 )
             )
@@ -78,7 +79,9 @@ def _connected_tool(function: Callable[..., Any]) -> Callable[..., Any]:
 def _new_automation(readonly: bool = True) -> AutomationUseCases:
     session = _active_session.get()
     if session is not None:
-        database = session.open(backend="com")
+        # com_read_only carries this tool's own read intent to the Access COM open;
+        # the session's readonly flag keeps its existing meaning.
+        database = session.open(backend="com", com_read_only=readonly)
         return AutomationUseCases(
             adapter=database._get_adapter(),  # noqa: SLF001 - the registry-owned DB session manages this adapter
             readonly=readonly,
@@ -1003,79 +1006,135 @@ def module_exists(
 
 _TOOLS: ToolRegistry = {
     # Forms
-    "get_forms": (get_forms, "Get all forms in the database."),
-    "open_form": (open_form, "Open a form."),
-    "close_form": (close_form, "Close a form."),
-    "form_exists": (form_exists, "Check if a form exists."),
-    "get_form_controls": (get_form_controls, "Get all controls on a form."),
-    "get_control_properties": (get_control_properties, "Get properties of a form control."),
-    "set_control_property": (set_control_property, "Set a property on a form control."),
-    "set_control_properties": (set_control_properties, "Set multiple properties on a form control."),
-    "create_form": (create_form, "Create a new form."),
-    "rename_form": (rename_form, "Rename a form."),
-    "delete_form": (delete_form, "Delete a form."),
-    "get_form_properties": (get_form_properties, "Get properties of a form."),
-    "set_form_property": (set_form_property, "Set a property on a form."),
-    "set_form_properties": (set_form_properties, "Set multiple properties on a form."),
-    "add_control": (add_control, "Add a control to a form."),
-    "remove_control": (remove_control, "Remove a control from a form."),
-    "get_control_event_procedures": (get_control_event_procedures, "Get event procedures for a form control."),
-    "set_control_event_procedure": (set_control_event_procedure, "Set a form control event procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "get_form_sections": (get_form_sections, "Get all sections of a form."),
-    "get_form_section_properties": (get_form_section_properties, "Get properties of a form section."),
-    "set_form_section_property": (set_form_section_property, "Set a property on a form section."),
-    "set_form_section_properties": (set_form_section_properties, "Set multiple properties on a form section."),
-    "export_form_to_text": (export_form_to_text, "Export a form definition to text."),
-    "import_form_from_text": (import_form_from_text, "Import a form definition from text."),
+    "get_forms": (get_forms, "Get all forms in the database.", READ_ONLY),
+    "open_form": (open_form, "Open a form.", DESTRUCTIVE),
+    "close_form": (close_form, "Close a form.", DESTRUCTIVE),
+    "form_exists": (form_exists, "Check if a form exists.", READ_ONLY),
+    "get_form_controls": (get_form_controls, "Get all controls on a form.", READ_ONLY),
+    "get_control_properties": (get_control_properties, "Get properties of a form control.", READ_ONLY),
+    "set_control_property": (set_control_property, "Set a property on a form control.", OVERWRITE),
+    "set_control_properties": (set_control_properties, "Set multiple properties on a form control.", OVERWRITE),
+    "create_form": (create_form, "Create a new form.", ADDITIVE),
+    "rename_form": (rename_form, "Rename a form.", OVERWRITE),
+    "delete_form": (delete_form, "Delete a form.", DESTRUCTIVE),
+    "get_form_properties": (get_form_properties, "Get properties of a form.", READ_ONLY),
+    "set_form_property": (set_form_property, "Set a property on a form.", OVERWRITE),
+    "set_form_properties": (set_form_properties, "Set multiple properties on a form.", OVERWRITE),
+    "add_control": (add_control, "Add a control to a form.", ADDITIVE),
+    "remove_control": (remove_control, "Remove a control from a form.", DESTRUCTIVE),
+    "get_control_event_procedures": (
+        get_control_event_procedures,
+        "Get event procedures for a form control.",
+        READ_ONLY,
+    ),
+    "set_control_event_procedure": (
+        set_control_event_procedure,
+        "Set a form control event procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        OVERWRITE,
+    ),
+    "get_form_sections": (get_form_sections, "Get all sections of a form.", READ_ONLY),
+    "get_form_section_properties": (get_form_section_properties, "Get properties of a form section.", READ_ONLY),
+    "set_form_section_property": (set_form_section_property, "Set a property on a form section.", OVERWRITE),
+    "set_form_section_properties": (
+        set_form_section_properties,
+        "Set multiple properties on a form section.",
+        OVERWRITE,
+    ),
+    "export_form_to_text": (export_form_to_text, "Export a form definition to text.", READ_ONLY),
+    "import_form_from_text": (import_form_from_text, "Import a form definition from text.", DESTRUCTIVE),
     # Reports
-    "report_exists": (report_exists, "Check if a report exists."),
-    "get_reports": (get_reports, "Get all reports in the database."),
-    "create_report": (create_report, "Create a new report."),
-    "rename_report": (rename_report, "Rename a report."),
-    "delete_report": (delete_report, "Delete a report."),
-    "get_report_properties": (get_report_properties, "Get properties of a report."),
-    "set_report_property": (set_report_property, "Set a property on a report."),
-    "set_report_properties": (set_report_properties, "Set multiple properties on a report."),
-    "get_report_controls": (get_report_controls, "Get all controls on a report."),
-    "get_report_control_properties": (get_report_control_properties, "Get properties of a control on a report."),
-    "set_report_control_property": (set_report_control_property, "Set a property on a report control."),
-    "set_report_control_properties": (set_report_control_properties, "Set multiple properties on a report control."),
-    "add_report_control": (add_report_control, "Add a control to a report."),
-    "remove_report_control": (remove_report_control, "Remove a control from a report."),
-    "get_report_sections": (get_report_sections, "Get all sections of a report."),
-    "get_report_section_properties": (get_report_section_properties, "Get properties of a report section."),
-    "set_report_section_property": (set_report_section_property, "Set a property on a report section."),
-    "set_report_section_properties": (set_report_section_properties, "Set multiple properties on a report section."),
-    "export_report_to_text": (export_report_to_text, "Export a report definition to text."),
-    "import_report_from_text": (import_report_from_text, "Import a report definition from text."),
+    "report_exists": (report_exists, "Check if a report exists.", READ_ONLY),
+    "get_reports": (get_reports, "Get all reports in the database.", READ_ONLY),
+    "create_report": (create_report, "Create a new report.", ADDITIVE),
+    "rename_report": (rename_report, "Rename a report.", OVERWRITE),
+    "delete_report": (delete_report, "Delete a report.", DESTRUCTIVE),
+    "get_report_properties": (get_report_properties, "Get properties of a report.", READ_ONLY),
+    "set_report_property": (set_report_property, "Set a property on a report.", OVERWRITE),
+    "set_report_properties": (set_report_properties, "Set multiple properties on a report.", OVERWRITE),
+    "get_report_controls": (get_report_controls, "Get all controls on a report.", READ_ONLY),
+    "get_report_control_properties": (
+        get_report_control_properties,
+        "Get properties of a control on a report.",
+        READ_ONLY,
+    ),
+    "set_report_control_property": (
+        set_report_control_property,
+        "Set a property on a report control.",
+        OVERWRITE,
+    ),
+    "set_report_control_properties": (
+        set_report_control_properties,
+        "Set multiple properties on a report control.",
+        OVERWRITE,
+    ),
+    "add_report_control": (add_report_control, "Add a control to a report.", ADDITIVE),
+    "remove_report_control": (remove_report_control, "Remove a control from a report.", DESTRUCTIVE),
+    "get_report_sections": (get_report_sections, "Get all sections of a report.", READ_ONLY),
+    "get_report_section_properties": (
+        get_report_section_properties,
+        "Get properties of a report section.",
+        READ_ONLY,
+    ),
+    "set_report_section_property": (
+        set_report_section_property,
+        "Set a property on a report section.",
+        OVERWRITE,
+    ),
+    "set_report_section_properties": (
+        set_report_section_properties,
+        "Set multiple properties on a report section.",
+        OVERWRITE,
+    ),
+    "export_report_to_text": (export_report_to_text, "Export a report definition to text.", READ_ONLY),
+    "import_report_from_text": (import_report_from_text, "Import a report definition from text.", DESTRUCTIVE),
     # Macros
-    "macro_exists": (macro_exists, "Check if a macro exists."),
-    "get_macros": (get_macros, "Get all macros in the database."),
-    "get_macro_properties": (get_macro_properties, "Get properties of a macro."),
-    "create_macro": (create_macro, "Create a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "rename_macro": (rename_macro, "Rename a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "delete_macro": (delete_macro, "Delete a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "run_macro": (run_macro, "Run a macro."),
+    "macro_exists": (macro_exists, "Check if a macro exists.", READ_ONLY),
+    "get_macros": (get_macros, "Get all macros in the database.", READ_ONLY),
+    "get_macro_properties": (get_macro_properties, "Get properties of a macro.", READ_ONLY),
+    "create_macro": (create_macro, "Create a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).", ADDITIVE),
+    "rename_macro": (rename_macro, "Rename a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).", OVERWRITE),
+    "delete_macro": (delete_macro, "Delete a macro; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).", DESTRUCTIVE),
+    "run_macro": (run_macro, "Run a macro.", DESTRUCTIVE),
     # VBA
-    "get_vba_projects": (get_vba_projects, "Get all VBA projects in the database."),
-    "get_modules": (get_modules, "Get all VBA modules in the database."),
-    "get_vba_code": (get_vba_code, "Get VBA code from a module."),
-    "set_vba_code": (set_vba_code, "Set module code; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "add_vba_procedure": (add_vba_procedure, "Add a procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "compile_vba": (compile_vba, "Compile all VBA code in the database."),
-    "save_database": (save_database, "Save the database."),
-    "delete_module": (delete_module, "Delete a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "vba_list_procedures": (vba_list_procedures, "List all procedures in a VBA module."),
-    "vba_get_procedure": (vba_get_procedure, "Get a specific VBA procedure from a module."),
-    "vba_replace_procedure": (vba_replace_procedure, "Replace a procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "create_module": (create_module, "Create a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "rename_module": (rename_module, "Rename a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off)."),
-    "module_exists": (module_exists, "Check if a VBA module exists."),
+    "get_vba_projects": (get_vba_projects, "Get all VBA projects in the database.", READ_ONLY),
+    "get_modules": (get_modules, "Get all VBA modules in the database.", READ_ONLY),
+    "get_vba_code": (get_vba_code, "Get VBA code from a module.", READ_ONLY),
+    "set_vba_code": (set_vba_code, "Set module code; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).", OVERWRITE),
+    "add_vba_procedure": (
+        add_vba_procedure,
+        "Add a procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        ADDITIVE,
+    ),
+    "compile_vba": (compile_vba, "Compile all VBA code in the database.", ADDITIVE),
+    "save_database": (save_database, "Save the database.", OVERWRITE),
+    "delete_module": (
+        delete_module,
+        "Delete a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        DESTRUCTIVE,
+    ),
+    "vba_list_procedures": (vba_list_procedures, "List all procedures in a VBA module.", READ_ONLY),
+    "vba_get_procedure": (vba_get_procedure, "Get a specific VBA procedure from a module.", READ_ONLY),
+    "vba_replace_procedure": (
+        vba_replace_procedure,
+        "Replace a procedure; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        OVERWRITE,
+    ),
+    "create_module": (
+        create_module,
+        "Create a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        ADDITIVE,
+    ),
+    "rename_module": (
+        rename_module,
+        "Rename a module; requires ACCESS_MCP_ENABLE_VBA_WRITES=1 (default off).",
+        OVERWRITE,
+    ),
+    "module_exists": (module_exists, "Check if a VBA module exists.", READ_ONLY),
 }
 
-for _tool_name, (_tool, _description) in tuple(_TOOLS.items()):
+for _tool_name, (_tool, _description, _annotations) in tuple(_TOOLS.items()):
     _wrapped_tool = _connected_tool(_tool)
-    _TOOLS[_tool_name] = (_wrapped_tool, _description)
+    _TOOLS[_tool_name] = (_wrapped_tool, _description, _annotations)
     globals()[_tool.__name__] = _wrapped_tool
 
 

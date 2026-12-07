@@ -139,7 +139,7 @@ class ComDispatcher:
         """Record the Access process PID for the post-shutdown liveness kill net.
 
         Called from the STA thread inside connect()'s _do() closure, immediately
-        after Dispatch("Access.Application") succeeds.  Best-effort — the kill
+        after DispatchEx("Access.Application") succeeds.  Best-effort — the kill
         net degrades to a no-op if this fails.
         """
         if self._access_app is None:

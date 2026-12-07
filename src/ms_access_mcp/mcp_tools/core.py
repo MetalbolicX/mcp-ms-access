@@ -19,7 +19,7 @@ from mcp.types import CallToolResult, TextContent
 
 from ..application.database import DatabaseUseCases, Err, Ok
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import registry
 
 __all__ = ["register", "to_mcp_result"]
@@ -483,29 +483,33 @@ def export_data(
 # Tool Registry
 # =============================================================================
 
-# Dispatch table: tool name -> (function, description)
+# Dispatch table: tool name -> (function, description, annotations)
 _TOOLS: ToolRegistry = {
-    "connect_access": (connect_access, "Connect to an Access database"),
-    "disconnect_access": (disconnect_access, "Disconnect from an Access database"),
-    "list_connections": (list_connections, "List all open connections"),
-    "get_tables": (get_tables, "Get list of user tables"),
-    "get_table_schema": (get_table_schema, "Get schema for a table"),
-    "get_indexes": (get_indexes, "Get indexes for a table"),
-    "get_relationships": (get_relationships, "Get all relationships"),
-    "get_queries": (get_queries, "Get list of saved queries"),
-    "create_query": (create_query, "Create a saved query"),
-    "set_query_sql": (set_query_sql, "Update SQL for a saved query"),
-    "delete_query": (delete_query, "Delete a saved query"),
-    "save_query": (save_query, "Save or update a saved query definition"),
-    "query_data": (query_data, "Execute a SELECT query"),
-    "insert_data": (insert_data, "Insert a row into a table"),
-    "update_data": (update_data, "Update rows in a table"),
-    "delete_data": (delete_data, "Delete rows from a table"),
-    "execute_raw_sql": (execute_raw_sql, "Execute raw SQL (requires confirm=True and write policy)"),
-    "export_data": (export_data, "Export table or query data to a file"),
-    "get_database_statistics": (get_database_statistics, "Get database statistics"),
-    "get_system_tables": (get_system_tables, "Get list of system tables"),
-    "get_linked_tables": (get_linked_tables, "Get list of linked tables"),
+    "connect_access": (connect_access, "Connect to an Access database", READ_ONLY),
+    "disconnect_access": (disconnect_access, "Disconnect from an Access database", READ_ONLY),
+    "list_connections": (list_connections, "List all open connections", READ_ONLY),
+    "get_tables": (get_tables, "Get list of user tables", READ_ONLY),
+    "get_table_schema": (get_table_schema, "Get schema for a table", READ_ONLY),
+    "get_indexes": (get_indexes, "Get indexes for a table", READ_ONLY),
+    "get_relationships": (get_relationships, "Get all relationships", READ_ONLY),
+    "get_queries": (get_queries, "Get list of saved queries", READ_ONLY),
+    "create_query": (create_query, "Create a saved query", ADDITIVE),
+    "set_query_sql": (set_query_sql, "Update SQL for a saved query", OVERWRITE),
+    "delete_query": (delete_query, "Delete a saved query", DESTRUCTIVE),
+    "save_query": (save_query, "Save or update a saved query definition", OVERWRITE),
+    "query_data": (query_data, "Execute a SELECT query", READ_ONLY),
+    "insert_data": (insert_data, "Insert a row into a table", ADDITIVE),
+    "update_data": (update_data, "Update rows in a table", OVERWRITE),
+    "delete_data": (delete_data, "Delete rows from a table", DESTRUCTIVE),
+    "execute_raw_sql": (
+        execute_raw_sql,
+        "Execute raw SQL (requires confirm=True and write policy)",
+        DESTRUCTIVE,
+    ),
+    "export_data": (export_data, "Export table or query data to a file", OVERWRITE),
+    "get_database_statistics": (get_database_statistics, "Get database statistics", READ_ONLY),
+    "get_system_tables": (get_system_tables, "Get list of system tables", READ_ONLY),
+    "get_linked_tables": (get_linked_tables, "Get list of linked tables", READ_ONLY),
 }
 
 

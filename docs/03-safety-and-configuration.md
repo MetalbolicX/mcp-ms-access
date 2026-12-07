@@ -40,6 +40,33 @@ Four layered gates, each checked before a write executes (contract shapes in
 4. **VBA/macro opt-in** — environment flag, default off
    (`application/automation.py:68-76`).
 
+Read-only sessions also refuse writes that arrive as SQL text. `query_data` and
+`analyze_query` (when it executes) accept only a read query — a statement that
+starts with `SELECT` (not `SELECT ... INTO`), `TRANSFORM`, or `PARAMETERS ...;`
+followed by one of those — and reject anything else before it reaches the
+database with `Only SELECT queries are allowed on a read-only connection`
+(`application/sql_builder.py` `is_read_query`). Read-only ODBC sessions also open
+the driver handle with `readonly=True` (`backends/odbc.py`).
+
+Read-only opens through Access COM set `AutomationSecurity` to
+`msoAutomationSecurityForceDisable` (3) before `OpenCurrentDatabase`, so AutoExec
+macros and startup-form code do not run during a read, even when the database
+sits in a trusted location. This covers MCP read tools in every profile and,
+with `ACCESS_MCP_BACKEND=com`, the core tools, CLI commands run without
+`--allow-write`, and the documentation worker. Write tools open exactly as
+before, startup code included. Automation, versioning and maintenance tools
+declare their own read intent (`com_read_only`) to the session registry, and a
+declared intent always wins over the session's `readonly` flag
+(`backends/access/__init__.py`). Every open starts a private Access instance
+(`DispatchEx`) that is never shared with another session, so a read-only open's
+setting cannot carry into a later write. `open_form` and `close_form` open their
+session read-only, so neither startup code nor the form's own event code runs
+when they open the database. A reconnect keeps the same read intent as the
+first open, including the read-only ODBC handle.
+
+SQL text arriving at a read query may start with a BOM, a zero-width space or
+NUL; these are skipped before the statement is classified.
+
 Honest boundaries of the model:
 
 - Free **SQL text cannot be scrubbed** of credentials; compensated by the
@@ -59,6 +86,16 @@ user's own entries (`application/trusted_locations.py`, port
 - **Read surface** — `maintenance trusted-locations list|check` on the CLI and
   `maintenance_trusted_locations_list|check` over MCP. `list` reads HKCU, HKLM,
   and both policy hives; `check` answers `is_trusted` plus the matching entry.
+- **Matching follows Office.** A UNC path (`\\server\share` or `//server/share`)
+  or, on Windows, a mapped network drive is a network location and matches only
+  when `AllowNetworkLocations` is on; a policy value overrides the user's.
+  `%VAR%` in a stored path is expanded only when the value is `REG_EXPAND_SZ`;
+  a `REG_SZ` path is taken literally, as Office does. Flags such as
+  `AllowSubfolders` are on only for a non-zero number (`"0"`, `"false"` and
+  empty strings are off). A path ending in an Access file suffix (`.accdb`,
+  `.mdb`, `.accde`, `.mde`, `.accdr`, `.laccdb`, `.ldb`) is checked by its folder
+  even before the file exists. A registry read error is reported as `Error:`
+  (exit `1`), never a traceback.
 - **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
   MCP tool exists, and both require `--yes` (exit `2` without it, before any
   registry access). Writes and deletes are limited to HKCU; HKLM and policy
@@ -73,7 +110,12 @@ user's own entries (`application/trusted_locations.py`, port
   error asking for `remove` first.
 - **`remove` guards** — only this user's entry for exactly that folder is
   deleted, and only when its `Description` is `ms-access-mcp`; other entries
-  need `--force`. No entry is a no-op that says so.
+  need `--force`. No entry is a no-op that says so. `remove` expands `%VAR%`
+  and resolves junctions the same way `add` does, so an entry added through an
+  alias can be removed through it.
+- **`add` verifies its write** — it re-reads `LocationN` after writing; if
+  another writer took the key, it moves to the next free key (at most three
+  attempts) and never reports success for an entry it could not confirm.
 
 > **Security note:** Trusting a folder lets any code in files there run
 > without a prompt. That is why `add` and `remove` are CLI-only: an MCP agent

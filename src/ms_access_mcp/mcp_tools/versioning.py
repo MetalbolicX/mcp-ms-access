@@ -14,7 +14,7 @@ from mcp.types import CallToolResult
 
 from ..application.versioning import VersioningUseCases
 from ..safety import allowed_dirs_from_env
-from ._registry import ToolRegistry, register_tools
+from ._registry import DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -27,13 +27,14 @@ class _ToolSession:
         self.stack = ExitStack()
         self.database = None
 
-    def open(self):
+    def open(self, *, com_read_only: bool | None = None):
         if self.database is None:
             self.database = self.stack.enter_context(
                 registry.open_session(
                     self.path,
                     backend="com",
                     readonly=True,
+                    com_read_only=com_read_only,
                     allowed_dirs=allowed_dirs_from_env(),
                 )
             )
@@ -65,7 +66,9 @@ def _connected_tool(function: Callable[..., Any]) -> Callable[..., Any]:
 def _new_versioning(readonly: bool = True) -> VersioningUseCases:
     session = _active_session.get()
     if session is not None:
-        database = session.open()
+        # com_read_only carries this tool's own read intent to the Access COM open;
+        # the session's readonly flag keeps its existing meaning.
+        database = session.open(com_read_only=readonly)
         return VersioningUseCases(
             adapter=database._get_adapter(),  # noqa: SLF001 - the registry-owned DB session manages this adapter
             readonly=readonly,
@@ -121,32 +124,38 @@ _TOOLS: ToolRegistry = {
     "versioning_export_object": (
         versioning_export_object,
         "Export a single object to a text file.",
+        OVERWRITE,
     ),
     "versioning_export_all": (
         versioning_export_all,
         "Export all objects to a directory tree.",
+        OVERWRITE,
     ),
     "versioning_compare": (
         versioning_compare,
         "Compare exported objects against current database state.",
+        READ_ONLY,
     ),
     "versioning_export_schema_ddl": (
         versioning_export_schema_ddl,
         "Export table and relationship DDL.",
+        OVERWRITE,
     ),
     "versioning_import_object": (
         versioning_import_object,
         "Import an object from a text file (destructive).",
+        DESTRUCTIVE,
     ),
     "versioning_import_all": (
         versioning_import_all,
         "Import all objects from a directory tree (destructive).",
+        DESTRUCTIVE,
     ),
 }
 
-for _tool_name, (_tool, _description) in tuple(_TOOLS.items()):
+for _tool_name, (_tool, _description, _annotations) in tuple(_TOOLS.items()):
     _wrapped_tool = _connected_tool(_tool)
-    _TOOLS[_tool_name] = (_wrapped_tool, _description)
+    _TOOLS[_tool_name] = (_wrapped_tool, _description, _annotations)
     globals()[_tool.__name__] = _wrapped_tool
 
 

@@ -156,7 +156,19 @@ class _FakeAccessApp:
 def _install_fake_access_app(monkeypatch: pytest.MonkeyPatch) -> _FakeAccessApp:
     app = _FakeAccessApp()
     client = types.ModuleType("win32com.client")
-    client.Dispatch = lambda _progid: app  # type: ignore[attr-defined]
+
+    # S12: every Access open starts a private instance, so the adapter must reach
+    # ``DispatchEx``. ``Dispatch`` is a tripwire: attaching to a running Access
+    # instance would fail here instead of silently reusing one.
+    def _dispatch_tripwire(progid: str) -> Any:
+        msg = (
+            "S12: an Access open must start a private instance with "
+            f"DispatchEx({progid!r}); Dispatch would attach to a running instance"
+        )
+        raise AssertionError(msg)
+
+    client.DispatchEx = lambda _progid: app  # type: ignore[attr-defined]
+    client.Dispatch = _dispatch_tripwire  # type: ignore[attr-defined]
     win32com = types.ModuleType("win32com")
     win32com.client = client  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "win32com", win32com)

@@ -239,7 +239,11 @@ class TestAccessAdapterConnectFailure:
 
         app = FakeAccessApp()
         client = types.ModuleType("win32com.client")
-        client.__dict__["Dispatch"] = MagicMock(return_value=app)
+        # S12: the adapter starts a private instance; ``Dispatch`` must never be used.
+        client.__dict__["DispatchEx"] = MagicMock(return_value=app)
+        client.__dict__["Dispatch"] = MagicMock(
+            side_effect=AssertionError("AccessAdapter must start a private instance")
+        )
         win32com = types.ModuleType("win32com")
         win32com.__dict__["client"] = client
         monkeypatch.setitem(sys.modules, "win32com", win32com)

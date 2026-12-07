@@ -273,6 +273,11 @@ class QueryAnalyzerService:
         Returns:
             Dict with analysis results: success, statement_type, tables_involved,
             complexity, recommendations, schema (if applicable), timing (if executed)
+
+        Execution (``dry_run=False``) goes through ``DatabaseUseCases.query_data``, which
+        rejects a non-read statement on a read-only session before it reaches the
+        database; the rejection then surfaces as ``success=False`` plus the guard's
+        message in ``error`` and ``timing.error``, with ``timing.executed=False``.
         """
         if not sql or not sql.strip():
             return {"success": False, "error": "Empty SQL statement"}
