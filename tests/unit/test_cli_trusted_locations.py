@@ -277,6 +277,58 @@ class TestAdd:
         assert "Traceback" not in out.err
         assert fake.writes == []
 
+    def test_add_rival_key_read_failure_is_a_clean_error(self, fake, monkeypatch, addable, capsys):
+        """S4/T5: an unreadable rival key is ``Error:`` + exit 1 with the unreadable wording."""
+        entry = f"{TL}\\Location0"
+        original_values = fake.values
+
+        def rival_create(hive, key):
+            # REG_OPENED_EXISTING_KEY: another writer owns the name our scan chose.
+            fake.add_key(hive, key, {"Path": "D:\\SomeoneElse\\"})
+            return False
+
+        def boom(hive, key):
+            if key.casefold() == entry.casefold():
+                raise PermissionError("Access is denied")
+            return original_values(hive, key)
+
+        monkeypatch.setattr(fake, "create_key", rival_create)
+        monkeypatch.setattr(fake, "values", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "add", str(addable), "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.out == ""
+        assert out.err == (
+            f"Error: Trusted Location unreadable: HKCU\\{entry} failed with Access is denied\n"
+        )
+        assert fake.writes == []
+        assert fake.deletes == []
+
+    def test_add_create_key_failure_is_a_clean_error(self, fake, monkeypatch, addable, capsys):
+        """S4/T5: a failing create_key is ``Error:`` + exit 1 with the write-failed wording."""
+        entry = f"{TL}\\Location0"
+
+        def boom(hive, key):
+            raise OSError("The device is not ready")
+
+        monkeypatch.setattr(fake, "create_key", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "add", str(addable), "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.out == ""
+        assert out.err == (
+            f"Error: Trusted Location write failed: HKCU\\{entry} failed with "
+            "The device is not ready\n"
+        )
+        assert fake.writes == []
+        assert fake.deletes == []
+
 
 
 class TestRemove:
@@ -354,6 +406,28 @@ class TestRemove:
         assert f"Trusted Location unreadable: HKCU\\{TL} failed with Access is denied" in out.err
         assert "Traceback" not in out.err
         assert fake.deletes == []
+
+    def test_remove_delete_failure_is_a_clean_error(self, fake, monkeypatch, capsys):
+        """S1: a failing delete_key is ``Error:`` + exit 1 with the delete wording."""
+        entry = f"{TL}\\Location0"
+        fake.add_key("HKCU", entry, {"Path": "C:\\Work\\App\\", "Description": "ms-access-mcp"})
+
+        def boom(hive, key):
+            raise PermissionError("Access is denied")
+
+        monkeypatch.setattr(fake, "delete_key", boom)
+        monkeypatch.setattr(cli, "_trusted_location_registry", lambda: fake)
+
+        code = cli.main(["maintenance", "trusted-locations", "remove", "C:\\Work\\App", "--yes"])
+
+        out = capsys.readouterr()
+        assert code == 1
+        assert out.out == ""
+        # Exact stderr: the ``Error:`` prefix, the message, one newline, no traceback.
+        assert out.err == (
+            f"Error: Trusted Location delete failed: HKCU\\{entry} failed with Access is denied\n"
+        )
+        assert fake.values("HKCU", entry) is not None
 
 
 

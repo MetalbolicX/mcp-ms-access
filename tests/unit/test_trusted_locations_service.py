@@ -901,10 +901,14 @@ class TestFlagValues:
         assert data["is_trusted"] is True
 
     @pytest.mark.parametrize(
-        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1", "-1"]
     )
     def test_out_of_domain_restrictive_flag_reads_on(self, stored):
-        """S2: an unreadable AllLocationsDisabled value fails closed, so trust is off."""
+        """S2: an unreadable AllLocationsDisabled value fails closed, so trust is off.
+
+        ``-1`` is a signed integer rather than an unreadable value, but it is not zero,
+        so it reads on as well: either way the restrictive flag never reads off.
+        """
         from ms_access_mcp.application.trusted_locations import list_locations
 
         reg = _registry()
@@ -920,7 +924,7 @@ class TestFlagValues:
         assert checked["is_trusted"] is False
 
     @pytest.mark.parametrize(
-        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1"]
+        "stored", ["yes", "on", "true", "", "1_0", "\u0661", "1.5", "0x1", "-1"]
     )
     def test_out_of_domain_restrictive_flag_refuses_add(self, stored, tmp_path):
         """S2: the same fail-closed rule refuses ``add`` with the policy message."""
@@ -1222,17 +1226,20 @@ class ClaimRacingFakeRegistry(FakeRegistry):
         "Date": "1/2/2026 3:04 PM",
     }
 
-    def __init__(self, claims_lost: int) -> None:
+    def __init__(
+        self, claims_lost: int, other_values: dict[str, str | int] | None = None
+    ) -> None:
         super().__init__()
         self.remaining = claims_lost
         self.claimed: list[str] = []
+        self.other_values = dict(self.OTHER_VALUES if other_values is None else other_values)
 
     def create_key(self, hive: str, key: str) -> bool:
         if self.remaining > 0:
             self.remaining -= 1
             self.claimed.append(key)
             # add_key seeds the other writer's key without recording one of our writes.
-            super().add_key(hive, key, self.OTHER_VALUES)
+            super().add_key(hive, key, self.other_values)
             return False
         return super().create_key(hive, key)
 
@@ -1262,6 +1269,8 @@ class TestAddClaimsKeyCreateOnly:
 
         assert isinstance(result, Err)
         assert reg.writes == []
+        # S2: a key this call did not create is never deleted either.
+        assert reg.deletes == []
         for index in range(3):
             assert reg.values("HKCU", f"{TL}\\Location{index}") == (
                 ClaimRacingFakeRegistry.OTHER_VALUES
@@ -1279,6 +1288,44 @@ class TestAddClaimsKeyCreateOnly:
             assert name in result.message
         assert "Location3" not in result.message
 
+    def test_rival_key_holding_the_requested_path_is_already_trusted(self, tmp_path):
+        """S4: a rival key that already holds the requested Path is reported as trusted."""
+        folder = _folder(tmp_path)
+        rival = {
+            "Path": folder + "\\",
+            "AllowSubfolders": 0,
+            "Description": "IT",
+            "Date": "1/2/2026 3:04 PM",
+        }
+        reg = _seed_office(ClaimRacingFakeRegistry(1, rival))
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Ok)
+        assert result.data["created"] is True
+        assert result.data["key"] == "Location1"
+        assert result.data["already_trusted"] == ["Location0"]
+        # Byte-identical: the rival's values were neither written nor deleted.
+        assert reg.values("HKCU", f"{TL}\\Location0") == rival
+        assert [key for _hive, key, _values in reg.writes] == [f"{TL}\\Location1"]
+        assert reg.deletes == []
+
+    def test_rival_keys_holding_the_requested_path_name_them_in_the_refusal(self, tmp_path):
+        """S4: when every claim is lost to a key holding our Path, the Err names them."""
+        folder = _folder(tmp_path)
+        rival = {"Path": folder + "\\", "Description": "IT"}
+        reg = _seed_office(ClaimRacingFakeRegistry(3, rival))
+
+        result = _add(reg, folder, allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert "still hold that Path" in result.message
+        for name in ("Location0", "Location1", "Location2"):
+            assert name in result.message
+        for name in ("Location0", "Location1", "Location2"):
+            assert reg.values("HKCU", f"{TL}\\{name}") == rival
+        assert reg.writes == []
+        assert reg.deletes == []
 
 class TestFakeRegistryCreateKey:
     """S3: ``create_key`` reports whether this call created the key, HKCU only."""
@@ -1385,8 +1432,15 @@ class TestAddClaimLoopErrors:
 
         assert isinstance(result, Err)
         assert result.message == _unreadable_message("HKCU", TL, error)
+        # S3: the call log proves WHICH scan raised. The user key is scanned once by
+        # _hkcu_entries and a second time by the claim loop, and that second scan is the
+        # last call attempted. So the guard that produced this Err is the claim loop's,
+        # not the earlier user-key read: had that read raised, only one scan would appear.
+        assert reg.calls_of("subkeys").count(TL) == 2
+        assert reg.calls[-2:] == [("subkeys", TL), ("subkeys", TL)]
         assert reg.calls_of("create_key") == []
         assert reg.calls_of("write_values") == []
+        assert reg.deletes == []
 
     def test_create_key_failure_is_a_write_err(self, tmp_path):
         error = OSError("The device is not ready")
@@ -1436,6 +1490,67 @@ class TestAddClaimLoopErrors:
         assert result.message == _unreadable_message("HKCU", entry, error)
         assert reg.calls_of("create_key") == [entry]
         assert reg.calls_of("write_values") == [entry]
+        # S2: the key now holds values another writer may own, so it is never deleted.
+        assert reg.deletes == []
+
+
+class WriteFailingFakeRegistry(FakeRegistry):
+    """FakeRegistry whose ``write_values`` fails after our claim created the key (S2).
+
+    ``delete_error`` makes the best-effort cleanup delete fail too, so a test can prove
+    the message reports the empty key that was left behind. ``delete_attempts`` records
+    every delete call, including one that raised; ``deletes`` keeps the successful ones.
+    """
+
+    def __init__(self, error: OSError, *, delete_error: OSError | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.delete_error = delete_error
+        self.delete_attempts: list[tuple[str, str]] = []
+
+    def write_values(self, hive, key, values):
+        raise self.error
+
+    def delete_key(self, hive, key):
+        self.delete_attempts.append((hive, key))
+        if self.delete_error is not None:
+            raise self.delete_error
+        super().delete_key(hive, key)
+
+
+class TestAddCleansUpAfterFailedWrite:
+    """S2: a write that fails on a key ``add`` created deletes that empty key once."""
+
+    def test_write_failure_deletes_the_key_it_created(self, tmp_path):
+        error = OSError("The network path was not found")
+        reg = _seed_office(WriteFailingFakeRegistry(error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == _write_failed_message("HKCU", entry, error)
+        assert reg.delete_attempts == [("HKCU", entry)]
+        assert reg.deletes == [("HKCU", entry)]
+        assert reg.values("HKCU", entry) is None
+        assert reg.writes == []
+
+    def test_write_and_cleanup_failure_names_the_key_left_behind(self, tmp_path):
+        write_error = OSError("The network path was not found")
+        delete_error = PermissionError("Access is denied")
+        reg = _seed_office(WriteFailingFakeRegistry(write_error, delete_error=delete_error))
+        entry = f"{TL}\\Location0"
+
+        result = _add(reg, _folder(tmp_path), allowed=[tmp_path])
+
+        assert isinstance(result, Err)
+        assert result.message == (
+            _write_failed_message("HKCU", entry, write_error)
+            + "; the empty key Location0 was left behind"
+        )
+        assert reg.delete_attempts == [("HKCU", entry)]
+        assert reg.deletes == []
+        assert reg.values("HKCU", entry) is not None
 
 
 class RaisingFakeRegistry(FakeRegistry):
@@ -1621,4 +1736,35 @@ class TestRemoveUnreadableRegistry:
         assert isinstance(result, Err)
         assert result.message == _unreadable_message("HKCU", f"{TL}\\Location0", error)
         assert reg.deletes == []
+
+
+class DeleteFailingFakeRegistry(FakeRegistry):
+    """FakeRegistry whose ``delete_key`` raises, as a protected key does (S1)."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self.error = error
+        self.attempts: list[tuple[str, str]] = []
+
+    def delete_key(self, hive: str, key: str) -> None:
+        self.attempts.append((hive, key))
+        raise self.error
+
+
+class TestRemoveDeleteKeyErrors:
+    """S1: a failing ``delete_key`` in ``remove`` is an Err, never a traceback."""
+
+    def test_delete_failure_is_a_delete_err(self, tmp_path):
+        error = PermissionError("Access is denied")
+        folder = _folder(tmp_path)
+        entry = f"{TL}\\Location0"
+        reg = _seed_office(DeleteFailingFakeRegistry(error))
+        reg.add_key("HKCU", entry, {"Path": folder + "\\", "Description": "ms-access-mcp"})
+
+        result = _rm(reg, folder)
+
+        assert isinstance(result, Err)
+        assert result.message == f"Trusted Location delete failed: HKCU\\{entry} failed with {error}"
+        assert reg.attempts == [("HKCU", entry)]
+        assert reg.values("HKCU", entry) is not None
 

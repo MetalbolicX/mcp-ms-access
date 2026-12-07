@@ -113,7 +113,10 @@ user's own entries (`application/trusted_locations.py`, port
   `write_values` is reported as `Trusted Location write failed: <hive>\<key>
   failed with <error>` (the free-key scan, the read of a key another writer owns
   and the verifying re-read keep the `unreadable` wording), also as `Error:`
-  with exit `1` and no traceback, and no further claim or write happens.
+  with exit `1` and no traceback, and no further claim or write happens. A
+  `remove` whose `delete_key` fails is reported the same way, as
+  `Trusted Location delete failed: <hive>\<key> failed with <error>` — `Error:`
+  on stderr, exit `1`, never a traceback — and the entry stays in the registry.
 - **Write surface** — `maintenance trusted-locations add|remove`, CLI only, no
   MCP tool exists, and both require `--yes` (exit `2` without it, before any
   registry access). Writes and deletes are limited to HKCU; HKLM and policy
@@ -139,7 +142,14 @@ user's own entries (`application/trusted_locations.py`, port
   its values byte-for-byte and `add` moves to the next free name without writing
   into it. After writing, `add` re-reads the entry; if another writer changed it,
   it claims again (at most three attempts) and never reports success for an entry
-  it could not confirm. Claims are HKCU-only, like every other write.
+  it could not confirm. Claims are HKCU-only, like every other write. If
+  `write_values` fails on the key that claim just created, `add` deletes that
+  still-empty key once, best-effort, and reports the unchanged
+  `Trusted Location write failed: <hive>\<key> failed with <error>` message; only
+  when that delete fails too does the message end with
+  `; the empty key <name> was left behind`. A key `add` did not create is never
+  deleted, and nothing is deleted after a failed verifying re-read either,
+  because by then the key holds values another writer may own.
 
 > **Security note:** Trusting a folder lets any code in files there run
 > without a prompt. That is why `add` and `remove` are CLI-only: an MCP agent

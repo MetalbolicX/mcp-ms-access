@@ -140,6 +140,11 @@ def _write_failed(hive: str, key: str, error: OSError) -> Err:
     return err(f"Trusted Location write failed: {hive}\\{key} failed with {error}")
 
 
+def _delete_failed(hive: str, key: str, error: OSError) -> Err:
+    """A trusted-location key that cannot be deleted is reported, never raised (S1)."""
+    return err(f"Trusted Location delete failed: {hive}\\{key} failed with {error}")
+
+
 def _read(registry: RegistryPort, version: str) -> dict[str, Any] | Err:
     locations: list[dict[str, Any]] = []
     allow_network = False
@@ -455,7 +460,10 @@ def _write_verified(
 
     Every registry call in this loop is guarded: an ``OSError`` from the free-key scan,
     the claim, the other writer's key, the write, or the verifying re-read becomes an
-    ``Err`` naming that key and the error, never a traceback (S1).
+    ``Err`` naming that key and the error, never a traceback (S1). A write that fails on
+    the key this call created deletes that still-empty key once, best-effort, so a failed
+    ``add`` leaves nothing behind (S2); the error message is unchanged, and it says the
+    empty key was left behind when even that delete fails.
     """
     tried: list[str] = []
     already_trusted: list[str] = []
@@ -482,7 +490,13 @@ def _write_verified(
         try:
             registry.write_values("HKCU", entry, values)
         except OSError as error:
-            return _write_failed("HKCU", entry, error)
+            failure = _write_failed("HKCU", entry, error)
+            # The claim created this key, so an empty key left behind is our leak (S2).
+            try:
+                registry.delete_key("HKCU", entry)
+            except OSError:
+                return err(f"{failure.message}; the empty key {name} was left behind")
+            return failure
         try:
             stored = registry.values("HKCU", entry) or {}
         except OSError as error:
@@ -669,7 +683,11 @@ def remove_location(
                 f"Trusted Location {name} describes {path!r} as {description or '(no description)'}, "
                 f"not {_DESCRIPTION!r}; use --force to remove it"
             )
-        registry.delete_key("HKCU", f"{key}\\{name}")
+        registry_entry = f"{key}\\{name}"
+        try:
+            registry.delete_key("HKCU", registry_entry)
+        except OSError as error:
+            return _delete_failed("HKCU", registry_entry, error)
         return ok(data={
             "key": name,
             "path": str(values["Path"]),
