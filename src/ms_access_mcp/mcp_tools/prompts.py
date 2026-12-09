@@ -8,6 +8,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.prompts import Prompt
 from mcp.server.mcpserver.prompts.base import PromptArgument
 
+from ._registry import derive_title
+
 PromptFn = Callable[..., str]
 
 
@@ -106,7 +108,7 @@ def register_prompts(mcp: MCPServer) -> None:
         mcp.add_prompt(
             Prompt(
                 name=name,
-                title=None,
+                title=derive_title(name),
                 description=description,
                 fn=fn,
                 arguments=arguments,

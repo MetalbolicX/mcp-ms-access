@@ -9,7 +9,7 @@ class FakeMcp:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
-    def add_tool(self, fn, *, name, description, annotations=None):
+    def add_tool(self, fn, *, name, title=None, description, annotations=None):
         self.calls.append((fn, name, description, annotations))
 
 

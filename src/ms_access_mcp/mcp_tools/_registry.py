@@ -59,7 +59,36 @@ def networked(preset: ToolAnnotations) -> ToolAnnotations:
     return preset.model_copy(update={"open_world_hint": True})
 
 
+#: Words rendered in full uppercase by :func:`derive_title` (spec S3). Every entry is an
+#: initialism that actually occurs in a registered tool name: ``execute_raw_sql``,
+#: ``set_vba_code``, ``versioning_export_schema_ddl``, ``get_er_diagram`` and
+#: ``maintenance_repair_with_access_cli``. Clippings such as ``dev`` are not initialisms
+#: and stay capitalized ("Maintenance Dev Copy Status").
+ACRONYMS: frozenset[str] = frozenset({"SQL", "VBA", "DDL", "ER", "CLI"})
+
+
+def derive_title(name: str) -> str:
+    """Return the display title for *name*: split on ``_``, capitalize, uppercase acronyms.
+
+    The rule is the whole vocabulary (spec S3): there is no per-tool override table, and
+    tool names themselves are unchanged - only the published ``title`` is derived.
+
+    Args:
+        name: Registered tool or prompt name, for example ``execute_raw_sql``.
+
+    Returns:
+        The derived title, for example ``"Execute Raw SQL"``.
+    """
+    return " ".join(word.upper() if word.upper() in ACRONYMS else word.capitalize() for word in name.split("_"))
+
+
 def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
     """Register every (name -> (fn, description, annotations)) entry with the MCPServer instance."""
     for name, (fn, description, classification) in tools.items():
-        mcp.add_tool(fn, name=name, description=description, annotations=classification)
+        mcp.add_tool(
+            fn,
+            name=name,
+            title=derive_title(name),
+            description=description,
+            annotations=classification,
+        )
