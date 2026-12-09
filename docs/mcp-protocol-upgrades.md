@@ -1,6 +1,6 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A4, B1 and the F1/F2 compatibility
+Status: candidate list. Applied so far: A1, A2, A4, B1, B2 and the F1/F2 compatibility
 check (marked **Applied** below); everything else is still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
@@ -14,7 +14,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Negotiated protocol | `2025-11-25` | stdio `initialize` handshake |
 | Modern protocol | `2026-07-28` supported by the SDK (`server/discover`), not yet negotiated by our clients | `mcp_types.version` |
 | Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
-| Tool metadata | `annotations` and `title` on every tool (A2, A4); no `icons`, `output_schema` | `mcp_tools/_registry.py` |
+| Tool metadata | `annotations` and `title` on every tool (A2, A4); no `icons`; one shared `output_schema` (B2) | `mcp_tools/_registry.py` |
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
 | Resources | none | no `add_resource` call in `src/` |
 | Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
@@ -69,18 +69,25 @@ display label.
 ## B. Structured results
 
 ### B1. `structuredContent` on the result envelope — **Applied**
-Done in `to_mcp_result`; no `outputSchema` yet (that is B2).
+Done in `to_mcp_result`; the matching `outputSchema` is B2 (applied below).
 
 Every tool funnels through `to_mcp_result()` (`mcp_tools/core.py:33`), which
 currently emits a single `TextContent` holding `json.dumps(result)`. Adding
 `structured_content=result` to that `CallToolResult` gives clients a parsed
 payload without changing the text block, so nothing regresses for text-only clients.
 
-### B2. `outputSchema` via typed returns
+### B2. `outputSchema` via typed returns — **Applied**
+Done in `mcp_tools/_registry.py`: one shared `ResultEnvelope` model attached as
+`Annotated[CallToolResult, ResultEnvelope]` by `register_tools` for every tool of every
+profile; see `docs/02-contracts.md`.
+
 `add_tool(structured_output=True)` (or a typed return annotation) makes the SDK
-publish a JSON Schema and structured output for the tool. Costs a decision on the
-shared envelope: either one schema for the `{success, data, rowcount}` shape, or
-per-tool schemas for the 21 core tools.
+publish a JSON Schema and structured output for the tool. The choice made here is the
+shared envelope rather than per-tool schemas: `success` (boolean) is the only required
+key, `data`/`rowcount`/`error` are optional and `additionalProperties: true` lets tools
+with their own shapes (`get_er_diagram`, `analyze_query`) keep them. The SDK validates
+`structuredContent` of successful calls against it and skips `isError` results, and
+`tools/list` `inputSchema` is unchanged.
 
 ---
 

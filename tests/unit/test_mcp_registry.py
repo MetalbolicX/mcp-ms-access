@@ -1,5 +1,6 @@
 """Unit tests for the shared MCP tool-registration helper."""
 
+from mcp.server.mcpserver.utilities.func_metadata import func_metadata
 from mcp.types import ToolAnnotations
 
 from ms_access_mcp.mcp_tools import _registry
@@ -69,3 +70,23 @@ def test_networked_marks_only_open_world_and_keeps_the_rest():
     assert preset.idempotent_hint is True
     # The shared preset is not mutated in place.
     assert _registry.OVERWRITE.open_world_hint is False
+
+
+def test_register_tools_attaches_the_shared_result_envelope():
+    """S1/S3: registration publishes ``ResultEnvelope`` once, without replacing the callable."""
+
+    def _f(): ...
+
+    mcp = FakeMcp()
+    _registry.register_tools(mcp, {"tool": (_f, "desc", _registry.READ_ONLY)})
+
+    fn = mcp.calls[0][0]
+    # The same callable is registered: argument schemas keep coming from its own signature.
+    assert fn is _f
+    assert fn.__annotations__["return"] is _registry.ENVELOPE_RETURN
+    metadata = func_metadata(fn)
+    assert metadata.output_model is _registry.ResultEnvelope
+    assert metadata.output_schema == _registry.ResultEnvelope.model_json_schema()
+    # Idempotent: a second registration leaves the annotation exactly as it was.
+    _registry.register_tools(mcp, {"tool": (_f, "desc", _registry.READ_ONLY)})
+    assert fn.__annotations__["return"] is _registry.ENVELOPE_RETURN

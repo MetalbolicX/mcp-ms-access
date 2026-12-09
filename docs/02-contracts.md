@@ -16,6 +16,7 @@ with `ok()/err()` helpers.
 |---|---|---|
 | MCP tool | Single `TextContent` with `json.dumps(dict)`; the same dict as `structuredContent`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py` `to_mcp_result` |
 | MCP dict shape | Ok → `{"success": true, "data", "rowcount"}`; Err → `{"success": false, "error"}` | `core.py:54-59` |
+| MCP `outputSchema` | One shared, permissive envelope on every tool (131 in the `full` profile): `success` (boolean) required, optional `data` (any JSON), `rowcount` (integer or null, default null), `error` (string or null, default null), `additionalProperties: true` so per-tool shapes still validate; attached once at registration, never per tool | `mcp_tools/_registry.py` `ResultEnvelope` + `attach_result_envelope` in `register_tools` |
 | CLI | Same dict shape (JSON or human mode); `format_result` returns exit code 0 (Ok) / 1 (Err) | `cli_format.py:17-42` |
 
 ### CLI exit codes
@@ -222,6 +223,35 @@ for every tool in the `full` profile).
 (`importlib.metadata.version("ms-access-mcp")`) and the `INSTRUCTIONS` text in
 `server.py`: what the server is for, the `confirm` gate, the allowed folders,
 sessions and profiles (`tests/unit/test_server_metadata.py`).
+
+### MCP output schema
+
+Every registered tool publishes the same `outputSchema` (spec B2/S1): one object with
+`success` (boolean) as its only `required` key, optional `data` (any JSON value),
+`rowcount` (integer or `null`, default `null`) and `error` (string or `null`, default
+`null`), and `additionalProperties: true` so a tool with its own result shape
+(`get_er_diagram` → `nodes`/`edges`/`node_count`/`edge_count`, `analyze_query` →
+`statement_type`/`complexity`/`timing`/…) still validates.
+
+The schema is declared once: `ResultEnvelope` (`mcp_tools/_registry.py`) and the return
+annotation `Annotated[CallToolResult, ResultEnvelope]`, applied by
+`attach_result_envelope` inside `register_tools` for every tool of every profile. No tool
+signature carries the annotation by hand, so a new tool inherits the schema when it is
+added to a `_TOOLS`/`_DOCUMENTATION_TOOLS` table. `functools.wraps` shares the annotation
+dict with the wrapped function, so the decorated tools also pick it up.
+
+The SDK derives the published schema from that annotation and now **validates
+`structuredContent` of successful results** against it
+(`mcp/server/mcpserver/utilities/func_metadata.py`); an `isError` result is returned
+unchanged, so the single text block, `isError` and the error envelope are exactly as
+before B2. Argument schemas, titles and annotations are unaffected (`tools/list`
+`inputSchema` for all 131 tools is byte-identical to the pre-B2 baseline).
+
+Guard tests: `tests/unit/test_output_schema.py` (shared schema on every tool, only
+`success` required, extra keys allowed, success/envelope equality through a real
+`tools/call`, error result unchanged, the two shape outliers validating, argument schema
+unchanged) and `tests/unit/test_mcp_registry.py` (one central attachment, idempotent,
+callable not replaced).
 
 ## Credentials contract
 

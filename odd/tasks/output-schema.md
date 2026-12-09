@@ -38,3 +38,10 @@ results, so a non-conforming success would become an error).
   `:204-208`). `Annotated[CallToolResult, Model]` yields a schema and validates non-error
   `structured_content` (`func_metadata.py:419-429`). Shape outliers: `get_er_diagram`
   (`mcp_tools/analysis.py:91-96`), `analyze_query` (`mcp_tools/analysis.py:135`).
+- L3 Evidence (worker + parent): schema attached once in `_registry.py` (`ResultEnvelope`,
+  `attach_result_envelope` rewrites each tool's return annotation to
+  `Annotated[CallToolResult, ResultEnvelope]`; 131 tools, one distinct outputSchema, `required:
+  ["success"]`, extra keys allowed, `rowcount`/`error` nullable). inputSchema of every tool unchanged
+  (sha256 over all name/inputSchema pairs identical before and after). Parent made the model
+  docstring client-facing because it is published as the schema `description`; internal notes moved
+  to a comment. Unit 2729 passed, 3 skipped; ruff clean; pyright 0.

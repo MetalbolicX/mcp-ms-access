@@ -8,18 +8,47 @@ Each entry also carries a ``ToolAnnotations`` classification (spec S2/S3). The
 four presets below are the whole vocabulary: label a tool by the *worst* behavior
 reachable on any argument path or side effect (spec S4), and only mark a tool
 open world when it reaches another server (spec S5).
+
+Registration also publishes the shared result ``outputSchema`` (spec B2/S1):
+:func:`attach_result_envelope` rewrites each tool's return annotation to
+``Annotated[CallToolResult, ResultEnvelope]``, so no tool signature carries the
+schema by hand.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, TypeAlias
+from typing import Annotated, Any, TypeAlias
 
 from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ToolAnnotations
+from pydantic import BaseModel, ConfigDict
 
 ToolFn: TypeAlias = Callable[..., Any]
 ToolRegistry: TypeAlias = dict[str, tuple[ToolFn, str, ToolAnnotations]]
+
+
+# The one published ``outputSchema`` of every tool (odd/tasks/output-schema.md S1).
+# Permissive on purpose: ``success`` is the only required key, ``data`` accepts any
+# JSON value and extra keys are allowed, so tools with their own result shapes
+# (``get_er_diagram`` nodes/edges, ``analyze_query`` statement analysis) validate
+# unchanged. ``rowcount`` and ``error`` default to ``None`` because a success payload
+# may omit either. The docstring below is published to clients as the schema's
+# ``description``, so it stays client-facing.
+class ResultEnvelope(BaseModel):
+    """Result of every tool: success is always present; data and rowcount on success, error on failure. Some tools add their own keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+    success: bool
+    data: Any = None
+    rowcount: int | None = None
+    error: str | None = None
+
+
+#: The return annotation that makes the SDK publish :class:`ResultEnvelope` as a tool's
+#: ``outputSchema`` and validate non-error ``structuredContent`` against it.
+ENVELOPE_RETURN: TypeAlias = Annotated[CallToolResult, ResultEnvelope]
 
 # Reads only: no database, filesystem or object state changes.
 READ_ONLY = ToolAnnotations(
@@ -82,11 +111,34 @@ def derive_title(name: str) -> str:
     return " ".join(word.upper() if word.upper() in ACRONYMS else word.capitalize() for word in name.split("_"))
 
 
+def attach_result_envelope(fn: ToolFn) -> ToolFn:
+    """Declare *fn*'s return as ``Annotated[CallToolResult, ResultEnvelope]`` (spec S1/S3).
+
+    The SDK derives a tool's ``outputSchema`` from the return annotation
+    (``mcp/server/mcpserver/utilities/func_metadata.py``: ``CallToolResult`` alone publishes
+    nothing, ``Annotated[CallToolResult, Model]`` publishes ``Model``'s schema and validates
+    non-error ``structuredContent`` against it). Rewriting the single ``return`` entry of the
+    annotation dict here is what keeps the schema in exactly one place instead of in 131
+    signatures. ``functools.wraps`` shares the annotation dict with the wrapped function, so
+    this also reaches the tool functions the analysis module decorates.
+
+    Args:
+        fn: Registered tool function.
+
+    Returns:
+        The same function, ready for ``mcp.add_tool``.
+    """
+    annotations = getattr(fn, "__annotations__", None)
+    if isinstance(annotations, dict):
+        annotations["return"] = ENVELOPE_RETURN
+    return fn
+
+
 def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
     """Register every (name -> (fn, description, annotations)) entry with the MCPServer instance."""
     for name, (fn, description, classification) in tools.items():
         mcp.add_tool(
-            fn,
+            attach_result_envelope(fn),
             name=name,
             title=derive_title(name),
             description=description,
