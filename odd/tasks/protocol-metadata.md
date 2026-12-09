@@ -68,3 +68,8 @@ B1 `structuredContent`, A4 display titles, F1/F2 protocol compatibility tests. B
   Native review of T2 `17dd997` (risk lens): review-a998fc6d0a46de0a approved and acknowledged.
   Advisory R1 (SUGGESTION): structured_content aliases the caller's dict, so a caller mutating it
   after building the result could diverge from the text block; no call site does today.
+- L5 (user: "Do the native review"): whole branch `8e5ab33..22e9558` (12 files, 574 lines, assessed
+  medium and not due) reviewed at the user's request, risk lens: review-4a85640626feda4c approved and
+  acknowledged. One advisory, the same as T2's R1 (SUGGESTION, `mcp_tools/core.py:55`): use a
+  defensive copy for `structured_content` (`json.loads(payload)` or `dict(result)`) so it cannot
+  diverge from the text block.
