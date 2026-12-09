@@ -1,6 +1,7 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list, not an approved plan. Nothing here is implemented.
+Status: candidate list. Applied so far: A1, A2, A4, B1 and the F1/F2 compatibility
+check (marked **Applied** below); everything else is still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
 protocol revisions `2025-11-25` and `2026-07-28`.
@@ -13,10 +14,10 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Negotiated protocol | `2025-11-25` | stdio `initialize` handshake |
 | Modern protocol | `2026-07-28` supported by the SDK (`server/discover`), not yet negotiated by our clients | `mcp_types.version` |
 | Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
-| Tool metadata | none — no `annotations`, `icons`, `title`, `output_schema` | `tools/list` wire output |
+| Tool metadata | `annotations` and `title` on every tool (A2, A4); no `icons`, `output_schema` | `mcp_tools/_registry.py` |
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
 | Resources | none | no `add_resource` call in `src/` |
-| Server metadata | `serverInfo.version` is empty, no `instructions` | `mcp.server.mcpserver.MCPServer` construction |
+| Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
 | Client interaction | no `Context`, no elicitation, no progress, no `list_changed` | no `Context` parameter in any tool signature |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
@@ -29,7 +30,9 @@ routing SEP-2243, deprecations SEP-2577).
 
 ## A. Metadata and discoverability — cheap, no behavior change
 
-### A1. Server version and instructions
+### A1. Server version and instructions — **Applied**
+Done in `server.py` (`INSTRUCTIONS`, `importlib.metadata` version); see `docs/02-contracts.md`.
+
 `MCPServer("ms-access", lifespan=lifespan)` reports `serverInfo.version = ""`.
 Passing `version=__version__` and a short `instructions=` string gives clients a
 human-readable orientation of the tool surface ("read-only by default, write tools
@@ -37,7 +40,9 @@ require `confirm=true`").
 
 SDK: `MCPServer(name, title=..., description=..., instructions=..., website_url=..., icons=..., version=...)`.
 
-### A2. Tool annotations
+### A2. Tool annotations — **Applied**
+Done with four presets in `mcp_tools/_registry.py`; see `docs/02-contracts.md`.
+
 `mcp.add_tool` accepts `annotations=ToolAnnotations(...)` with
 `read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`, `title`.
 The codebase already splits read tools from write tools with a `confirm` gate
@@ -52,7 +57,9 @@ DDL/VBA/macro tools for explicit approval.
 prompts. `add_tool(icons=[Icon(src=..., mime_type=..., sizes=...)])`, `Prompt(icons=...)`,
 `MCPServer(icons=...)`.
 
-### A4. Titles
+### A4. Titles — **Applied**
+Derived from names with an acronym set (`derive_title`), tools and prompts.
+
 `add_tool(title=...)` and `Prompt(title=...)` — separate from the machine name, which
 this project treats as a contract (verbatim oracle names). No renaming, just a
 display label.
@@ -61,7 +68,9 @@ display label.
 
 ## B. Structured results
 
-### B1. `structuredContent` on the result envelope
+### B1. `structuredContent` on the result envelope — **Applied**
+Done in `to_mcp_result`; no `outputSchema` yet (that is B2).
+
 Every tool funnels through `to_mcp_result()` (`mcp_tools/core.py:33`), which
 currently emits a single `TextContent` holding `json.dumps(result)`. Adding
 `structured_content=result` to that `CallToolResult` gives clients a parsed
@@ -144,13 +153,18 @@ Action: do not design against tasks yet. Track the extension, and use C4
 
 ## F. Protocol modernization
 
-### F1. `server/discover` and `2026-07-28`
+### F1. `server/discover` and `2026-07-28` — **Checked**
+`tests/unit/test_protocol_compat.py` pins the same tool list on both paths.
+
 The SDK serves both revisions from one server: `2025-11-25` through the
 `initialize` handshake and `2026-07-28` through the `server/discover` probe. Our
 clients currently negotiate `2025-11-25`. Worth an explicit compatibility check
 that both paths behave identically for a stdio leaf server.
 
-### F2. `resultType` on results
+### F2. `resultType` on results — **Checked**
+The `2026-07-28` path carries `resultType: "complete"` (same test module); the
+`2025-11-25` path omits it by design.
+
 `2026-07-28` requires a `resultType` discriminator on results; the SDK emits it
 automatically (`CallToolResult.result_type` defaults to `"complete"`). No work
 beyond verifying that older clients ignore it.

@@ -14,7 +14,7 @@ with `ok()/err()` helpers.
 
 | Surface | Rendering | Evidence |
 |---|---|---|
-| MCP tool | Single `TextContent` with `json.dumps(dict)`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py:30-51` |
+| MCP tool | Single `TextContent` with `json.dumps(dict)`; the same dict as `structuredContent`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py` `to_mcp_result` |
 | MCP dict shape | Ok → `{"success": true, "data", "rowcount"}`; Err → `{"success": false, "error"}` | `core.py:54-59` |
 | CLI | Same dict shape (JSON or human mode); `format_result` returns exit code 0 (Ok) / 1 (Err) | `cli_format.py:17-42` |
 
@@ -207,6 +207,21 @@ the open-world set changes, or when a name contradicts its label (`get`/`list`
 tokens, `*_exists` and `is_connected` must be read-only; `delete`, `drop`,
 `remove`, `unlink`, `discard`, `execute_raw_sql`, `execute_sql_script` and
 `run_macro` must be destructive).
+
+## MCP display titles and server metadata
+
+Every tool and prompt publishes a `title` derived from its name
+(`derive_title` in `mcp_tools/_registry.py`): split on `_`, capitalize each
+word, and uppercase the words in `ACRONYMS` (`SQL`, `VBA`, `DDL`, `ER`, `CLI`).
+So `execute_raw_sql` shows as "Execute Raw SQL". There is no per-tool override;
+the name stays the contract and the title is display only. A new acronym in a
+tool name goes into `ACRONYMS` (`tests/unit/test_tool_titles.py` pins the rule
+for every tool in the `full` profile).
+
+`initialize` reports `serverInfo.version` from the installed package metadata
+(`importlib.metadata.version("ms-access-mcp")`) and the `INSTRUCTIONS` text in
+`server.py`: what the server is for, the `confirm` gate, the allowed folders,
+sessions and profiles (`tests/unit/test_server_metadata.py`).
 
 ## Credentials contract
 
