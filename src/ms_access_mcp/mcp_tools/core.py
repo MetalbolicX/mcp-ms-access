@@ -37,16 +37,22 @@ def to_mcp_result(result: dict[str, Any]) -> CallToolResult:
     ``is_error: true`` with the JSON-stringified envelope as the single text block.
     Successful results return ``is_error: false`` with the same JSON payload.
 
+    Spec S2: the envelope is also published as ``structuredContent`` so clients can
+    read the payload without parsing the text block. The text block and ``is_error``
+    stay exactly as before, so existing consumers see no change.
+
     Args:
         result: Use-case dict with a ``success`` key.
 
     Returns:
-        ``CallToolResult`` with one ``TextContent`` block and the appropriate
-        ``is_error`` flag, ready to be returned from a tool function.
+        ``CallToolResult`` with one ``TextContent`` block, the matching
+        ``is_error`` flag and the envelope as ``structuredContent``, ready to be
+        returned from a tool function.
     """
     payload = json.dumps(result)
     return CallToolResult(
         content=[TextContent(type="text", text=payload)],
+        structured_content=result,
         is_error=not result.get("success", True),
     )
 
@@ -81,6 +87,7 @@ def _open_or_err(db: DatabaseUseCases, path: str) -> CallToolResult | None:
 
 def _close_per_call_sessions(function: Any) -> Any:
     """Release sessions created by a tool after its operation has completed."""
+
     @wraps(function)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         existing = registry.snapshot()
@@ -281,10 +288,12 @@ def execute_raw_sql(path: str, sql: str, confirm: bool = False) -> CallToolResul
         confirm: Must be True to execute. Defaults to False (write-policy gated).
     """
     if not confirm:
-        return to_mcp_result({
-            "success": False,
-            "error": "write policy blocks this; pass confirm=True and enable writes",
-        })
+        return to_mcp_result(
+            {
+                "success": False,
+                "error": "write policy blocks this; pass confirm=True and enable writes",
+            }
+        )
     db = _new_db(readonly=False)
     if (err := _open_or_err(db, path)) is not None:
         return err
@@ -380,10 +389,12 @@ def save_query(
                     query_names.append(n)
     if name in query_names:
         if not overwrite:
-            return to_mcp_result({
-                "success": False,
-                "error": f"Query '{name}' already exists. Use overwrite=True to update.",
-            })
+            return to_mcp_result(
+                {
+                    "success": False,
+                    "error": f"Query '{name}' already exists. Use overwrite=True to update.",
+                }
+            )
         result = db.set_query_sql(name, sql, confirm=confirm)
         dict_result = _result_to_dict(result)
         dict_result["action"] = "updated"
