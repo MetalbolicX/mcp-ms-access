@@ -6,6 +6,7 @@ import argparse
 import logging
 import sys
 from contextlib import asynccontextmanager
+from importlib.metadata import version as distribution_version
 
 from mcp.server.mcpserver import MCPServer
 
@@ -16,7 +17,26 @@ from .mcp_tools.prompts import register_prompts
 from .profiles import load_profile, resolve_profile
 from .safety import allowed_dirs_from_env
 
-__all__ = ["build_server", "main"]
+__all__ = ["INSTRUCTIONS", "build_server", "main"]
+
+
+# =============================================================================
+# Server metadata
+# =============================================================================
+
+#: Package whose installed distribution version identifies this server.
+_PACKAGE_NAME = "ms-access-mcp"
+
+#: The ``initialize`` instructions from spec S1 (approved L2, corrected L3). One string,
+#: four lines joined with ``\n``, no trailing newline, backticks kept verbatim.
+INSTRUCTIONS = "\n".join(
+    (
+        "Microsoft Access tools for local `.accdb`/`.mdb` databases (Windows only).",
+        "Read and inspect tools have no side effects. Tools that change a database, its schema or VBA require `confirm=true`; export tools write files without it. Every tool only touches databases and files inside the allowed folders.",
+        "Prefer the read-only tools first, and open a session when you make several calls against the same database.",
+        "The available tool set depends on the server profile (core, automation, analysis, ddl, maintenance, migration, versioning, or full for all of them).",
+    )
+)
 
 
 # =============================================================================
@@ -88,7 +108,12 @@ def build_server(profile: str = "core") -> MCPServer:
     Returns:
         Configured MCPServer instance (not yet started)
     """
-    mcp = MCPServer("ms-access", lifespan=lifespan)
+    mcp = MCPServer(
+        "ms-access",
+        version=distribution_version(_PACKAGE_NAME),
+        instructions=INSTRUCTIONS,
+        lifespan=lifespan,
+    )
     register_prompts(mcp)
 
     # Load and register tools for the profile
