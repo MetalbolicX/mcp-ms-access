@@ -22,7 +22,7 @@ output started by B1 (`odd/tasks/protocol-metadata.md`). Branch `feat/output-sch
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S4 | worker, test-first, one commit | |
+| T1 | S1-S4 | worker, test-first, one commit; native review (Risk: item 3) | `c1f3fde`, review-28e17e0cedae71ec approved |
 
 Risk: item 3 (adds `outputSchema` to the published tool contract; the SDK now validates successful
 results, so a non-conforming success would become an error).
@@ -45,3 +45,8 @@ results, so a non-conforming success would become an error).
   (sha256 over all name/inputSchema pairs identical before and after). Parent made the model
   docstring client-facing because it is published as the schema `description`; internal notes moved
   to a comment. Unit 2729 passed, 3 skipped; ruff clean; pyright 0.
+- L4 Native review of T1 `c1f3fde` (risk lens, escalated item 3): review-28e17e0cedae71ec approved
+  and acknowledged. Advisories (SUGGESTION, follow-ups): R1 the registry mutates each tool's shared
+  `__annotations__` in place for the process lifetime (`_registry.py:114-132`); R1
+  `attach_result_envelope` silently skips a callable without `__annotations__` (`_registry.py:129-132`,
+  unreachable on Python >= 3.10).
