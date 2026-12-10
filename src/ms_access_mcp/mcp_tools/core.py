@@ -11,6 +11,7 @@ The 21 core tools are split into:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from functools import wraps
 from typing import Any, Literal
 
@@ -22,7 +23,13 @@ from ..safety import allowed_dirs_from_env
 from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import registry
 
-__all__ = ["register", "to_mcp_result"]
+__all__ = [
+    "read_queries_envelope",
+    "read_table_schema_envelope",
+    "read_tables_envelope",
+    "register",
+    "to_mcp_result",
+]
 
 
 # =============================================================================
@@ -99,6 +106,31 @@ def _close_per_call_sessions(function: Any) -> Any:
     return wrapped
 
 
+def _read_use_case_envelope(path: str, operation: Callable[[DatabaseUseCases], Ok | Err]) -> dict[str, Any]:
+    """Run one read use case against *path* and return its result envelope.
+
+    The single read path for the introspection tools and the ``access://`` schema
+    resources (D1/S1): a tracked per-call session constructed with ``readonly=True``, so
+    ``DatabaseUseCases.open_database`` applies the central allowed-folder guard
+    (``is_path_allowed``) and the read-only Access COM intent, then the operation, then
+    the shared ``Err`` -> ``{"success": False, "error": ...}`` mapping. The calling
+    wrappers own teardown: they are decorated with :func:`_close_per_call_sessions`, so
+    the session this call created is closed before the result is returned.
+
+    Args:
+        path: Absolute path to the .accdb or .mdb file.
+        operation: Use-case call to run on the opened session.
+
+    Returns:
+        ``{success, data, rowcount}`` on success, ``{success: False, error}`` otherwise.
+    """
+    db = _new_db(readonly=True)
+    opened = db.open_database(path) if path else None
+    if isinstance(opened, Err):
+        return {"success": False, "error": opened.message}
+    return _result_to_dict(operation(db))
+
+
 # =============================================================================
 # Introspection cohort (read tools — no confirm param)
 # =============================================================================
@@ -136,6 +168,17 @@ def list_connections() -> CallToolResult:
 
 
 @_close_per_call_sessions
+def read_tables_envelope(path: str) -> dict[str, Any]:
+    """Return the ``get_tables`` envelope for *path* (shared by the tool and the resource)."""
+    return _read_use_case_envelope(path, lambda db: db.get_tables())
+
+
+@_close_per_call_sessions
+def read_table_schema_envelope(path: str, table: str) -> dict[str, Any]:
+    """Return the ``get_table_schema`` envelope for *path* and *table*."""
+    return _read_use_case_envelope(path, lambda db: db.get_table_schema(table))
+
+
 def get_tables(path: str) -> CallToolResult:
     """Get user tables (excludes system and linked tables), without row counts.
 
@@ -144,14 +187,9 @@ def get_tables(path: str) -> CallToolResult:
     Args:
         path: Absolute path to the .accdb or .mdb file.
     """
-    db = _new_db(readonly=True)
-    if (err := _open_or_err(db, path)) is not None:
-        return err
-    result = db.get_tables()
-    return to_mcp_result(_result_to_dict(result))
+    return to_mcp_result(read_tables_envelope(path))
 
 
-@_close_per_call_sessions
 def get_table_schema(path: str, table: str) -> CallToolResult:
     """Get schema for a table (column names, types, nullability).
 
@@ -159,11 +197,7 @@ def get_table_schema(path: str, table: str) -> CallToolResult:
         path: Absolute path to the .accdb or .mdb file.
         table: Table name (case-insensitive, as stored in the database).
     """
-    db = _new_db(readonly=True)
-    if (err := _open_or_err(db, path)) is not None:
-        return err
-    result = db.get_table_schema(table)
-    return to_mcp_result(_result_to_dict(result))
+    return to_mcp_result(read_table_schema_envelope(path, table))
 
 
 @_close_per_call_sessions
@@ -196,17 +230,18 @@ def get_relationships(path: str) -> CallToolResult:
 
 
 @_close_per_call_sessions
+def read_queries_envelope(path: str) -> dict[str, Any]:
+    """Return the ``get_queries`` envelope for *path* (shared by the tool and the resource)."""
+    return _read_use_case_envelope(path, lambda db: db.get_queries())
+
+
 def get_queries(path: str) -> CallToolResult:
     """Get list of saved queries (SELECT, action, pass-through).
 
     Args:
         path: Absolute path to the .accdb or .mdb file.
     """
-    db = _new_db(readonly=True)
-    if (err := _open_or_err(db, path)) is not None:
-        return err
-    result = db.get_queries()
-    return to_mcp_result(_result_to_dict(result))
+    return to_mcp_result(read_queries_envelope(path))
 
 
 @_close_per_call_sessions

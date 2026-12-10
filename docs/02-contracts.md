@@ -253,6 +253,57 @@ Guard tests: `tests/unit/test_output_schema.py` (shared schema on every tool, on
 unchanged) and `tests/unit/test_mcp_registry.py` (one central attachment, idempotent,
 callable not replaced).
 
+## MCP resources
+
+Three **resource templates** publish read-only schema, so a client can cache a schema
+read instead of spending a tool call (`mcp_tools/resources.py`, D1). They are
+registered by `build_server` exactly where the matching read tools are present —
+`core` and `full` — and no other profile publishes a resource; there are no static
+resources and no directory listing (`tests/unit/test_mcp_resources.py`).
+
+| URI template | Body (JSON) | Same data as |
+|---|---|---|
+| `access://db/{path}/tables` | `{success, data, rowcount}` — user tables | `get_tables` |
+| `access://db/{path}/tables/{table}` | `{success, data, rowcount}` — one table's columns | `get_table_schema` |
+| `access://db/{path}/queries` | `{success, data, rowcount}` — saved queries with SQL | `get_queries` |
+
+`mimeType` is `application/json` and every template publishes a `name`
+(`database_tables`, `database_table_schema`, `database_queries`) and a `title`
+derived by the same `derive_title` rule as tools and prompts.
+
+**URI scheme.** `{path}` is the absolute database file path and `{table}` the table
+name, each percent-encoded as **one** URI segment with RFC 3986 `quote(value, safe="")`,
+so `\`, `/`, `:` and spaces are all encoded and an encoded value never contains a raw
+`/`. Worked example — `access://db/C%3A%5Cdata%5CMy%20Db.accdb/tables`:
+
+```text
+C:\data\My Db.accdb  ->  quote(path, safe="")  ->  C%3A%5Cdata%5CMy%20Db.accdb
+access://db/C%3A%5Cdata%5CMy%20Db.accdb/tables
+```
+
+A UNC path encodes the same way (`\\server\share\My Db.accdb` →
+`%5C%5Cserver%5Cshare%5CMy%20Db.accdb`). The SDK's template matcher
+(`mcp/shared/uri_template.py`) decodes each extracted value exactly once; the handlers
+therefore do **not** decode again, which would corrupt a file name that legitimately
+contains a `%xx` sequence (`My Db%41.accdb` → `%2541`, not `A`).
+
+**Safety.** A resource read uses no database path of its own: it calls the same core
+functions as the tools (`read_tables_envelope`, `read_table_schema_envelope`,
+`read_queries_envelope` in `mcp_tools/core.py`), so the allowed-folder guard
+(`is_path_allowed` inside `DatabaseUseCases.open_database`, `ACCESS_MCP_ALLOWED_DIRS`)
+applies unchanged, the open is read-only (the same read-only intent the read tools use),
+and the per-call session is closed before the read returns. A path outside the allowed
+folders — or a UNC/network path, which the guard always refuses — a missing file and a
+non-Access file all fail before any open, with the tool's own error text. `{path}` and
+`{table}` are exempt from the SDK's default `ResourceSecurity` path checks (which reject
+absolute paths outright and would refuse every real database path); the allowed-folder
+guard inside the use case is the check that matters.
+
+**Errors.** A successful read returns the tool's envelope JSON verbatim. A failed read
+raises `ResourceError` with the envelope's `error` text, which the SDK surfaces to the
+client as a `-32603` protocol error whose message is that text — the same message a
+`tools/call` would return in its envelope.
+
 ## Credentials contract
 
 - **Password resolution** (`credentials.py:244-278`): local

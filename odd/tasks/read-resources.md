@@ -44,3 +44,13 @@ Risk: item 2 (a new read path into databases must keep the allowed-folder guard)
   connections are names inside one use case (`application/database.py:273-280`). Read use cases:
   `get_tables` `database.py:310`, `get_table_schema` `:372`, `get_queries` `:445`; central path
   check `is_path_allowed` at `database.py:140`.
+- L3 Evidence (worker + parent): the three read tools and the resources share one read path,
+  `_read_use_case_envelope` in `mcp_tools/core.py` (fresh `_new_db(readonly=True)`, central
+  `is_path_allowed`, session closed by `_close_per_call_sessions`). Templates exempt `path`/`table`
+  from the SDK's `ResourceSecurity` absolute-path rejection (it refused every database path); the
+  allowed-folder guard replaces it. The SDK decodes template parameters once
+  (`mcp/shared/uri_template.py`), so handlers do not unquote again. Parent probes through the
+  public client: empty path -> `Not connected` (fresh use case, no fallthrough to another
+  connection); `%20` -> `Path not allowed:  `; `..%5C..%5CWindows%5Cwin.ini` -> `Path not allowed:
+  ..\..\Windows\win.ini`. Unit 2746 passed, 3 skipped; ruff clean; pyright 0. Not covered: a
+  real missing or non-Access file (needs Access COM).

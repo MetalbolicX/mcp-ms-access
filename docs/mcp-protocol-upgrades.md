@@ -1,7 +1,7 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A4, B1, B2 and the F1/F2 compatibility
-check (marked **Applied** below); everything else is still a candidate.
+Status: candidate list. Applied so far: A1, A2, A4, B1, B2, D1 and the F1/F2
+compatibility check (marked **Applied** below); everything else is still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
 protocol revisions `2025-11-25` and `2026-07-28`.
@@ -16,7 +16,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
 | Tool metadata | `annotations` and `title` on every tool (A2, A4); no `icons`; one shared `output_schema` (B2) | `mcp_tools/_registry.py` |
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
-| Resources | none | no `add_resource` call in `src/` |
+| Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1); no static resources | `mcp_tools/resources.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
 | Client interaction | no `Context`, no elicitation, no progress, no `list_changed` | no `Context` parameter in any tool signature |
 
@@ -129,15 +129,23 @@ the surface changes.
 
 ---
 
-## D. Resources — the biggest unused surface
+## D. Resources
 
-The server exposes zero MCP resources. A read-only Access database is a natural
-resource, and resources are the surface that supports caching, templating and
-subscription.
+A read-only Access database is a natural resource, and resources are the surface that
+supports caching, templating and subscription. D1 is applied; D2 is still a candidate.
 
-### D1. Static and templated resources
-`access://db/{db_id}/tables/{table_name}` as resource templates, so a client can
-read schema and previews without spending tool calls.
+### D1. Static and templated resources — **Applied**
+Three read-only templates in `mcp_tools/resources.py`, registered by `build_server`
+wherever the core read tools are present (`core` and `full`): `access://db/{path}/tables`,
+`access://db/{path}/tables/{table}` and `access://db/{path}/queries`. `{path}` and
+`{table}` are RFC 3986 percent-encoded single segments (`quote(value, safe="")`), so a
+Windows path (`:` and `\`) or a UNC path stays one segment, and the SDK's template
+matcher decodes it once. Each body is the `{success, data, rowcount}` envelope of the
+matching `get_tables`/`get_table_schema`/`get_queries` tool, produced by the same core
+functions — same allowed-folder guard, read-only open, per-read session close. A failed
+envelope is raised as `ResourceError`, so the client receives the tool's own error text.
+Guard tests: `tests/unit/test_mcp_resources.py`. See "MCP resources" in
+`docs/02-contracts.md`.
 
 ### D2. Live values and subscriptions
 `ctx.read_resource(...)`, `notify_resource_updated(...)` for a table whose

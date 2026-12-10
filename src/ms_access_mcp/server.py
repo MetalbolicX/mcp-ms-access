@@ -27,6 +27,11 @@ __all__ = ["INSTRUCTIONS", "build_server", "main"]
 #: Package whose installed distribution version identifies this server.
 _PACKAGE_NAME = "ms-access-mcp"
 
+#: The module that owns the read tools the ``access://`` schema resources mirror. The
+#: resources are registered exactly where these tools are present (spec S3), so a profile
+#: cannot publish a resource template without the matching tool.
+_READ_TOOLS_MODULE = "ms_access_mcp.mcp_tools.core"
+
 #: The ``initialize`` instructions from spec S1 (approved L2, corrected L3). One string,
 #: four lines joined with ``\n``, no trailing newline, backticks kept verbatim.
 INSTRUCTIONS = "\n".join(
@@ -117,7 +122,8 @@ def build_server(profile: str = "core") -> MCPServer:
     register_prompts(mcp)
 
     # Load and register tools for the profile
-    for module_name in load_profile(profile):
+    profile_modules = load_profile(profile)
+    for module_name in profile_modules:
         try:
             from importlib import import_module
 
@@ -128,6 +134,13 @@ def build_server(profile: str = "core") -> MCPServer:
         except ImportError as exc:
             _log.warning("Could not import profile module %s: %s", module_name, exc)
             continue
+
+    # The schema resources mirror the core read tools, so they ride with them (S3).
+    if _READ_TOOLS_MODULE in profile_modules:
+        from .mcp_tools.resources import register_resources
+
+        register_resources(mcp)
+        _log.debug("Registered access:// schema resource templates")
 
     return mcp
 
