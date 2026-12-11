@@ -1,0 +1,42 @@
+# ODD Feature: Progress notifications for long operations (C4)
+
+Report MCP progress from long-running tools so clients can show it. Branch
+`feat/progress-notifications`, stacked on `feat/read-resources` (`21380e2`). Third of four
+features (B2, D1, C4, C1; `odd/tasks/output-schema.md` L1).
+
+## Specs
+
+- S1: one shared helper reports progress from the synchronous tool code (tools run in a worker
+  thread) to the client: it forwards `(progress, total, message)` to the request's
+  `Context.report_progress` on the server's event loop and returns once it is sent. When the call
+  carries no progress token, or there is no request context (CLI, direct calls, tests), it does
+  nothing. A failure while sending progress never fails or changes the tool's result.
+- S2: `transfer_data` (`mcp_tools/migration.py`) reports progress once per table it transfers,
+  with `total` = number of tables and a message naming the table, using the per-table loop that
+  already sets `job.progress` (`application/migration.py:577-579`, `:606`). Its result envelope is
+  unchanged.
+- S3: adding progress changes no published tool contract: every tool's `inputSchema`, `title`,
+  `annotations` and `outputSchema` in `tools/list` stay byte-identical (the context parameter is not
+  an argument). Calls without a progress token behave exactly as today.
+- S4 (docs): `docs/02-contracts.md` says which tools report progress and that the rest do not;
+  `docs/mcp-protocol-upgrades.md` marks C4 applied for `transfer_data`, listing the other candidates
+  (export_data, documentation pipeline, maintenance_backup, salvage) as not done.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+|---|---|---|---|
+| T1 | S1-S4 | worker, test-first, one commit | |
+
+Risk: item 4 (crossing from the worker thread to the event loop).
+
+## Log
+
+- L1 (user): C4 chosen among the later candidates (see `odd/tasks/output-schema.md` L1); parent
+  scoped it to `transfer_data` first, the best fit with an existing per-table loop.
+- L2 Exploration facts (explore agent): all tools are sync and run via `anyio.to_thread.run_sync`
+  (`mcp/server/mcpserver/utilities/func_metadata.py:149-164`); a `Context`-annotated parameter is
+  injected for sync tools too (`utilities/context_injection.py:14-39`, `tools/base.py:88-90`);
+  `Context.report_progress` is async and a no-op without a progress token
+  (`mcpserver/context.py:120-131`, `server/session.py:426-434`). No sync wrapper exists in the SDK;
+  `anyio.from_thread.run` is the inferred route (not observed in SDK docs).
