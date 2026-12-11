@@ -1,7 +1,8 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A4, B1, B2, D1 and the F1/F2
-compatibility check (marked **Applied** below); everything else is still a candidate.
+Status: candidate list. Applied so far: A1, A2, A4, B1, B2, C4 (for `transfer_data`),
+D1 and the F1/F2 compatibility check (marked **Applied** below); everything else is
+still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
 protocol revisions `2025-11-25` and `2026-07-28`.
@@ -18,7 +19,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
 | Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1); no static resources | `mcp_tools/resources.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
-| Client interaction | no `Context`, no elicitation, no progress, no `list_changed` | no `Context` parameter in any tool signature |
+| Client interaction | one `Context` parameter (`transfer_data`) used for progress only; no elicitation, no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py` |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
 SEP-1036, sampling-with-tools SEP-1577, experimental tasks SEP-1686, JSON Schema
@@ -117,10 +118,34 @@ a tool call and resume it after the client supplies input. The SDK exposes
 migration upload wizard, and the documentation pipeline when a required field is
 missing.
 
-### C4. Progress notifications
-`ctx.report_progress(...)` for long operations (xlsx export, backup/session save,
-documentation generation). This is the practical replacement for the removed
-experimental tasks API (see E1) until the tasks extension ships.
+### C4. Progress notifications — **Applied** (`transfer_data` only)
+Done for `transfer_data` in `mcp_tools/migration.py` through one shared helper,
+`mcp_tools/_progress.py`; see "MCP progress notifications" in `docs/02-contracts.md`.
+
+`ctx.report_progress(...)` is the practical replacement for the removed experimental
+tasks API (see E1) until the tasks extension ships. What was applied:
+
+- One helper for every future tool: `report_progress(ctx, progress, total, message)`
+  and `progress_callback(ctx)` (returns `None` when nothing can be reported).
+- The thread hop: sync tools run on an AnyIO worker thread
+  (`anyio.to_thread.run_sync`, `mcp/server/mcpserver/utilities/func_metadata.py`
+  `call_fn`), so the helper uses `anyio.from_thread.run(ctx.report_progress, ...)`,
+  which is valid because `to_thread.run_sync` started that thread, and blocks until the
+  notification is sent. Verified with a real in-memory client call, not by reasoning.
+- `transfer_data` reports once per transferred table: 1-based, `total` = number of
+  tables, message naming the table. The application layer takes a plain
+  `on_progress: Callable[[int, int, str], None] | None` (default `None`), so it never
+  imports MCP and its other callers are unchanged.
+- Sending never fails the tool (S1), and no published contract changed (S3: the
+  `Context` parameter is injected and excluded from `inputSchema`; `tools/list` is
+  byte-identical).
+
+Not done — listed as candidates, same pattern, per-operation loops already exist:
+`export_data` (`mcp_tools/core.py`, per-sheet/per-row export), the documentation
+pipeline (`documentation_inspect` / `documentation_render` / `documentation_save`),
+`maintenance_backup` (`mcp_tools/maintenance.py`) and
+`maintenance_salvage_database` (per-table salvage loop in
+`application/maintenance.py`).
 
 ### C5. `list_changed` notifications
 `ctx.notify_tools_changed()` / `notify_prompts_changed()` — the server builds

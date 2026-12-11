@@ -40,3 +40,18 @@ Risk: item 4 (crossing from the worker thread to the event loop).
   `Context.report_progress` is async and a no-op without a progress token
   (`mcpserver/context.py:120-131`, `server/session.py:426-434`). No sync wrapper exists in the SDK;
   `anyio.from_thread.run` is the inferred route (not observed in SDK docs).
+- L3 Evidence (worker + parent): helper `mcp_tools/_progress.py` crosses the worker thread to the
+  loop with `anyio.from_thread.run(ctx.report_progress, ...)`, observed working from a real
+  in-memory client call (sync tools run in `anyio.to_thread.run_sync`,
+  `mcp/server/mcpserver/utilities/func_metadata.py:164`). No-op without context or
+  `_meta.progressToken`; send failures swallowed. Numbering 1-based: progress 1..N, total N,
+  message `Transferred <table> (<i>/<N>)`. `tools/list` digest of all 131 tools unchanged
+  (`14c50dbd...0160e`). Parent fixed the B2 guard test `test_input_schema_matches_the_plain_argument_schema`
+  to skip the SDK-injected Context parameter the same way `Tool.from_function` does. Unit 2763 passed,
+  3 skipped; ruff clean; pyright 0.
+- L4 Pre-existing defect found (not fixed, out of scope, reported to the user): `TransferDataParams`
+  defaults `connection_string`/`connection_ref` to `""` (`models/migration.py:76-77`) and the tools
+  forward both (`mcp_tools/migration.py:114-115`, `:167-168`), while
+  `_resolve_connect_arg` treats both non-None as ambiguous (`application/migration.py:179`), so
+  `transfer_data` and `upload_schema` refuse every call with "Ambiguous: both connection_ref and
+  connection_string are set". C4 tests stub `_resolve_connect_arg`.

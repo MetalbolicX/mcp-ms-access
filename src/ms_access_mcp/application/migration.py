@@ -489,6 +489,7 @@ class MigrationUseCases:
         verification_mode: str = "full",
         table_overrides: dict[str, dict[str, Any]] | None = None,
         confirm: bool = False,
+        on_progress: Callable[[int, int, str], None] | None = None,
     ) -> Result:
         """Transfer data from Access to target.
 
@@ -503,6 +504,10 @@ class MigrationUseCases:
             verification_mode: 'full' (sampling) or 'count-only'.
             table_overrides: Optional per-table {columns, where, order_by}.
             confirm: Must be True to execute transfer.
+            on_progress: Optional ``(progress, total, message)`` sink called once per
+                transferred table, 1-based, with ``total`` = number of tables. The
+                layer stays MCP-agnostic: the MCP tool passes a reporter here and
+                nothing changes for callers that omit it.
 
         Returns:
             Ok with {success, job_id} on completion, Err on failure.
@@ -592,6 +597,9 @@ class MigrationUseCases:
                     connector, table, config, verification_mode, adapter
                 )
                 results.append(table_result)
+
+                if on_progress is not None:
+                    on_progress(i + 1, total_tables, f"Transferred {table.name} ({i + 1}/{total_tables})")
 
                 if not table_result.success:
                     # Rollback failed table

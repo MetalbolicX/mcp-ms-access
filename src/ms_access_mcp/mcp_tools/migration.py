@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
 from pydantic import ValidationError
 
@@ -20,6 +20,7 @@ from ..models.migration import (
     UploadSchemaParams,
 )
 from ..safety import allowed_dirs_from_env
+from ._progress import progress_callback
 from ._registry import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolRegistry, networked, register_tools
 from ._session_registry import registry
 from .core import _result_to_dict, to_mcp_result
@@ -123,6 +124,7 @@ def transfer_data(
     path: str,
     params: dict[str, Any] | None = None,
     confirm: bool = False,
+    ctx: Context | None = None,
 ) -> CallToolResult:
     """Transfer data from Access to target database (requires confirm=True).
 
@@ -131,6 +133,8 @@ def transfer_data(
         params: Dict with target_type, connection_string or connection_ref,
                 schema_json, transfer_mode, verification_mode, table_overrides.
         confirm: Must be True to execute transfer.
+        ctx: Injected by the SDK (never part of the argument schema). Carries the
+            request context used for progress notifications.
 
     Returns:
         CallToolResult with {success, job_id} on completion.
@@ -140,6 +144,10 @@ def transfer_data(
         fails with an auth error, ask the user to run
         ``ms-access-mcp credentials profile set --name <name>`` — never
         request or transmit the connection string.
+
+    Progress (spec C4/S2): one ``notifications/progress`` per transferred table,
+    1-based, with total = number of tables and a message naming the table. Nothing
+    is sent when the caller requested no progress.
     """
     uc = _new_migration()
     try:
@@ -164,6 +172,7 @@ def transfer_data(
         verification_mode=parsed.verification_mode,
         table_overrides=parsed.table_overrides,
         confirm=confirm,
+        on_progress=progress_callback(ctx),
     )
     dict_result = _result_to_dict(result)
     return to_mcp_result(dict_result)

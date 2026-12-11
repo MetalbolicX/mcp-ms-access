@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from mcp.client import Client
+from mcp.server.mcpserver.utilities.context_injection import find_context_parameter
 from mcp.server.mcpserver.utilities.func_metadata import func_metadata
 from mcp.types import CallToolResult
 from pydantic import ValidationError
@@ -216,5 +217,10 @@ class TestInputSchemaPreserved:
             fn = declared[name][0]
             # ``structured_output=False`` skips output-schema derivation entirely, so this
             # is the argument schema the tool published before B2.
-            expected = func_metadata(fn, structured_output=False).arg_model.model_json_schema(by_alias=True)
+            # The SDK injects a ``Context``-annotated parameter and keeps it out of the
+            # input schema (Tool.from_function); exclude it here the same way.
+            injected = find_context_parameter(fn)
+            expected = func_metadata(
+                fn, skip_names=[injected] if injected else [], structured_output=False
+            ).arg_model.model_json_schema(by_alias=True)
             assert tool.input_schema == expected, name

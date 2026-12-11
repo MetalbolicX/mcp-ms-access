@@ -304,6 +304,47 @@ raises `ResourceError` with the envelope's `error` text, which the SDK surfaces 
 client as a `-32603` protocol error whose message is that text — the same message a
 `tools/call` would return in its envelope.
 
+## MCP progress notifications
+
+Exactly one tool reports progress: `transfer_data` (`mcp_tools/migration.py`). Every
+other tool reports none — no `Context` parameter, no `notifications/progress`.
+
+| Tool | Reported | Granularity |
+|---|---|---|
+| `transfer_data` | yes (C4/S2) | one notification per transferred table, 1-based, `total` = number of tables, message naming the table (e.g. `Transferred Order Details (3/3)`) |
+| all others | no | — |
+
+A caller asks for progress by sending `params._meta.progressToken` on the
+`tools/call` (the SDK's in-process client does it with
+`call_tool(..., meta={"progressToken": ...}, progress_callback=...)`). Without a token
+no notification is sent and the result envelope of every tool is exactly what it was
+before C4; `transfer_data`'s `{success, data: {success, job_id}, rowcount}` shape is
+identical with and without progress.
+
+The reporting itself is one shared helper, `mcp_tools/_progress.py`:
+`report_progress(ctx, progress, total, message)` sends, and `progress_callback(ctx)`
+returns the plain `Callable[[int, int, str], None] | None` a tool hands to the
+application layer. The mechanism: our tool functions are synchronous, so the SDK runs
+them on an AnyIO worker thread (`anyio.to_thread.run_sync` in
+`mcp/server/mcpserver/utilities/func_metadata.py` `call_fn`), while
+`Context.report_progress` is a coroutine on the event loop; the helper crosses back
+with `anyio.from_thread.run`, which works precisely because `to_thread.run_sync`
+started that thread, and it returns once the notification has been sent.
+
+Sending is **best effort** (S1) and can never fail or change a tool result: no context
+(CLI, direct calls, tests), no progress token, a caller thread that AnyIO does not own,
+or an error raised while sending all leave the result untouched. The application layer
+stays MCP-free: `MigrationUseCases.transfer_data` takes an optional
+`on_progress: Callable[[int, int, str], None]` and calls it once per transferred table
+inside the per-table loop that already sets `job.progress`; callers that omit it behave
+exactly as before.
+
+The `Context` parameter is injected by the SDK (`find_context_parameter`) and excluded
+from the published argument schema (`skip_names` in `func_metadata`), so no tool
+contract moves: `inputSchema`, `title`, `annotations` and `outputSchema` for every tool
+of the `full` profile are byte-identical to the pre-C4 baseline
+(`tests/unit/test_progress_notifications.py` pins the digest).
+
 ## Credentials contract
 
 - **Password resolution** (`credentials.py:244-278`): local
