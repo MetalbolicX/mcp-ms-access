@@ -1,0 +1,54 @@
+# ODD Feature: Ask the user when confirm is missing (C1 elicitation)
+
+Let write tools ask the human through MCP elicitation instead of failing when `confirm` was not
+passed. Branch `feat/elicitation-confirm` from main `0cacaf9`. Last of four features (B2, D1, C4,
+C1; `odd/tasks/output-schema.md` L1).
+
+## Specs
+
+- S1 (user: "Ask only if confirm missing"): a call that passes `confirm=true` runs exactly as
+  today, with no question asked.
+- S2 (user: "All write tools"): the gate applies to every registered tool whose annotation is not
+  `READ_ONLY` and that has a `confirm` parameter. Read-only tools that merely accept `confirm`
+  (for example `get_er_diagram`, `is_connected`) never ask.
+- S3: when such a tool is called without `confirm=true` and the client declared the elicitation
+  capability, the server sends one elicitation whose message names the tool's display title, the
+  database path when the call has one, and the call's other arguments (values abbreviated, and
+  never a connection string, password or other credential value). Accept with approval -> the tool
+  runs once as if `confirm=true` had been passed; every existing check after the gate still applies
+  (write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`, `ACCESS_MCP_ALLOW_DOC_WRITE`, allowed folders).
+- S4: decline, cancel, or accept without approval -> the call returns
+  `{"success": false, "error": "Cancelled by the user"}` (`isError: true`) and the tool body never
+  runs.
+- S5: when the client did not declare elicitation, there is no request context, or sending the
+  elicitation fails, the tool runs unchanged with `confirm` as passed, so the caller gets exactly
+  today's result (the existing confirm error). Nothing in this path asks or blocks.
+- S6: the published contract is unchanged: every tool's `inputSchema`, `title`, `annotations` and
+  `outputSchema` in `tools/list` stay byte-identical, and `confirm` keeps its current default.
+- S7 (docs): `docs/02-contracts.md` and `docs/03-safety-and-configuration.md` describe the gate
+  (which tools, the three outcomes, the fallback); `docs/mcp-protocol-upgrades.md` marks C1
+  applied.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+|---|---|---|---|
+| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2) | |
+
+Risk: item 2 (changes how a safety gate is satisfied).
+
+## Log
+
+- L1 (user): C1 = "Ask only if confirm missing" (`odd/tasks/output-schema.md` L1). Scope = "All
+  write tools". Parent design accepted with the scope answer: one central wrapper at registration;
+  decline/cancel -> "Cancelled by the user"; no capability -> today's behavior.
+- L2 Exploration facts (explore agent): `confirm` is enforced per tool (early returns in
+  `mcp_tools/core.py:290`, `automation.py:800`, `:855`, `analysis.py:250`) and centrally by
+  `WritePolicy.require_acknowledgment` (`safety.py:85-92`, ~26 call sites). SDK 2.3
+  `async Context.elicit(message, schema)` (`mcp/server/mcpserver/context.py:196-226`) returns
+  Accepted/Declined/Cancelled; it does not check the client capability itself; capability via
+  `ctx.client_capabilities` (`context.py:326-333`, pattern in `resolve.py:684-688`). Sync tools run
+  in a worker thread; `anyio.from_thread.run` reaches the loop (proved in C4,
+  `mcp_tools/_progress.py`). The registry already rewrites each tool centrally
+  (`attach_result_envelope`, `mcp_tools/_registry.py`) and SDK-injected `Context` params stay out
+  of `inputSchema`.
