@@ -26,7 +26,7 @@ features (B2, D1, C4, C1; `odd/tasks/output-schema.md` L1).
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S4 | worker, test-first, one commit | |
+| T1 | S1-S4 | worker, test-first, one commit; native review (Risk: item 4) | `9a09836`, review-cfe39f6860e0bc75 approved |
 
 Risk: item 4 (crossing from the worker thread to the event loop).
 
@@ -55,3 +55,5 @@ Risk: item 4 (crossing from the worker thread to the event loop).
   `_resolve_connect_arg` treats both non-None as ambiguous (`application/migration.py:179`), so
   `transfer_data` and `upload_schema` refuse every call with "Ambiguous: both connection_ref and
   connection_string are set". C4 tests stub `_resolve_connect_arg`.
+- L5 Native review of T1 `9a09836` (risk lens, escalated item 4): review-cfe39f6860e0bc75 approved
+  and acknowledged, no findings.
