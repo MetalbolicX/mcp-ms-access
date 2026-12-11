@@ -31,7 +31,7 @@ Second of four features (B2, D1, C4, C1; `odd/tasks/output-schema.md` L1).
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S4 | worker, test-first, one commit | |
+| T1 | S1-S4 | worker, test-first, one commit; native review (Risk: item 2) | `d5bd970`, review-45f9966eef7aedd2 approved |
 
 Risk: item 2 (a new read path into databases must keep the allowed-folder guard).
 
@@ -54,3 +54,10 @@ Risk: item 2 (a new read path into databases must keep the allowed-folder guard)
   connection); `%20` -> `Path not allowed:  `; `..%5C..%5CWindows%5Cwin.ini` -> `Path not allowed:
   ..\..\Windows\win.ini`. Unit 2746 passed, 3 skipped; ruff clean; pyright 0. Not covered: a
   real missing or non-Access file (needs Access COM).
+- L4 Native review of T1 `d5bd970` (risk lens, escalated item 2; first attempt cancelled by a
+  disconnect with no lineage, rerun): review-45f9966eef7aedd2 approved and acknowledged. Advisories
+  (WARNING, informational): R1-empty-path-guard-skip (`mcp_tools/core.py:130`, an empty path skips
+  `open_database`) -- not a change: the baseline `_open_or_err` also returned early on an empty path
+  (`56b6f4a:src/ms_access_mcp/mcp_tools/core.py:80`), and no file is opened (`Not connected`, L3);
+  R1-resource-security-exemption (`mcp_tools/resources.py:42`) -- keep the exemption scoped to these
+  three templates and the allowed-folder guard on every open path.
