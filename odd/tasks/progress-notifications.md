@@ -62,3 +62,5 @@ Risk: item 4 (crossing from the worker thread to the event loop).
   `tests/unit/test_migration_connection_resolution.py` (RED 8 failed / 4 passed on the old code,
   GREEN after); `test_mcp_migration.py` expectation updated from `""` to `None`. Unit 2775 passed,
   3 skipped.
+- L7 Native review of the fix `12732e6` (risk lens, escalated item 2): review-c9ede9cec322f34a approved
+  and acknowledged, no findings.
