@@ -36,9 +36,30 @@ Four layered gates, each checked before a write executes (contract shapes in
    `require_acknowledgment(op, confirm)` blocks unconfirmed writes
    (`safety.py:76-97`).
 3. **Tool-level confirm** — write cohort requires `confirm=True`
-   (`mcp_tools/core.py:270-281`).
+   (`mcp_tools/core.py:270-281`). A call that arrives without it can be confirmed by
+   the human instead — see "MCP confirm gate and elicitation" below.
 4. **VBA/macro opt-in** — environment flag, default off
    (`application/automation.py:68-76`).
+
+The confirmation may also come from the human on the other end of the MCP connection
+(C1, `mcp_tools/_elicitation.py`). It is still only **one** of the layered gates: for
+every tool that is not `READ_ONLY` and takes `confirm` (75 of the 131 tools of the
+`full` profile), a call without `confirm=true` sends one `elicitation/create` asking to
+approve it. The message names the display title and the database path, abbreviates the
+other arguments, and replaces every credential-named value (`connection_string`,
+`connection_ref`, anything containing `password`/`pwd`/`secret`/`token`) with
+`<redacted>`. Accept with approval then runs the tool once with `confirm=True`, so gates
+1, 2 and 4 above still decide whether it may write. Decline, cancel or accept without
+approval returns `{"success": false, "error": "Cancelled by the user"}` with
+`isError: true` and never calls the tool body. Read-only tools that accept `confirm`
+(`get_er_diagram`, `is_connected`, `get_migration_status`, …) never ask.
+
+Nothing is ever asked when the client did not declare the elicitation capability, when
+there is no request context, or when sending the request fails (a modern-protocol
+client has no back-channel, which the SDK reports as `NoBackChannelError`): the call
+then runs with `confirm` exactly as passed, so the caller sees today's confirm error.
+The fallback can only ever leave the old gate in place, never bypass it, and an
+approval never skips a later check.
 
 Read-only sessions also refuse writes that arrive as SQL text. `query_data` and
 `analyze_query` (when it executes) accept only a read query — a statement that

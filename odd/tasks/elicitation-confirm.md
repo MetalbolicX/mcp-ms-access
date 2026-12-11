@@ -52,3 +52,15 @@ Risk: item 2 (changes how a safety gate is satisfied).
   `mcp_tools/_progress.py`). The registry already rewrites each tool centrally
   (`attach_result_envelope`, `mcp_tools/_registry.py`) and SDK-injected `Context` params stay out
   of `inputSchema`.
+- L3 Evidence (worker + parent): central wrapper `gate_confirm` in `mcp_tools/_elicitation.py`,
+  applied by `register_tools` to non-READ_ONLY tools with a `confirm` parameter: 75 of 131 tools
+  (110 take `confirm`, 35 of those are READ_ONLY). `tools/list` digest unchanged
+  (`14c50dbd...0160e`). Route: capability check on `ctx.client_capabilities`, then
+  `anyio.from_thread.run(ctx.elicit, message, ApprovalRequest)` with one required boolean `approve`;
+  observed with a real in-memory client with an elicitation callback. Context still forwarded to
+  `transfer_data` (C4 progress tests pass). Message redacts `connection_string`, `connection_ref`
+  and keys containing password/pwd/secret/token at any depth, plus strings matching
+  `contains_credential`; values cut at 60 chars. Known boundary: under the `2026-07-28` protocol the
+  SDK has no server-to-client requests (`NoBackChannelError`), so those clients get today's confirm
+  error (S5). Parent read the wrapper and the four outcomes. Unit 2796 passed, 3 skipped; ruff
+  clean; pyright 0.

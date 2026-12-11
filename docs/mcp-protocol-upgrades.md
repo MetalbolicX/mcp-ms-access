@@ -1,6 +1,6 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A4, B1, B2, C4 (for `transfer_data`),
+Status: candidate list. Applied so far: A1, A2, A4, B1, B2, C1, C4 (for `transfer_data`),
 D1 and the F1/F2 compatibility check (marked **Applied** below); everything else is
 still a candidate.
 
@@ -19,7 +19,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
 | Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1); no static resources | `mcp_tools/resources.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
-| Client interaction | one `Context` parameter (`transfer_data`) used for progress only; no elicitation, no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py` |
+| Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper; no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
 SEP-1036, sampling-with-tools SEP-1577, experimental tasks SEP-1686, JSON Schema
@@ -94,17 +94,42 @@ with their own shapes (`get_er_diagram`, `analyze_query`) keep them. The SDK val
 
 ## C. Client interaction (new in `2025-11-25` and `2026-07-28`)
 
-### C1. Elicitation for the `confirm` gate — highest value
-Write tools currently require the caller to pass `confirm=true`. With
-`ctx.elicit()` the server asks the user directly: "Apply these DDL changes to
-`<db>`?" and the client answers. Elicitation has a stdio back-channel, so this
-works for a local server.
+### C1. Elicitation for the `confirm` gate — **Applied**
+Done in `mcp_tools/_elicitation.py` and one line of `mcp_tools/_registry.py`; see
+"MCP confirm gate and elicitation" in `docs/02-contracts.md`.
 
-SDK: inject `ctx: Context` into a tool; `await ctx.elicit(message=..., schema=...)`.
-`Context.elicit`, `Context.elicit_url`, `Context.input_responses` all exist in 2.3.0.
+Write tools required the caller to pass `confirm=true`. With `ctx.elicit()` the server
+now asks the user directly when the call arrives without it. What was applied:
 
-This replaces a protocol-level convention with a first-class one, and it is the
-closest fit to the existing destructive-op gates.
+- **One central wrapper, no tool body touched.** `register_tools` registers
+  `gate_confirm`'s wrapper instead of the bare function for every tool whose annotation
+  is not `READ_ONLY` and whose signature takes `confirm`: 75 of the 131 tools of the
+  `full` profile. Read-only tools that merely accept `confirm` (`get_er_diagram`,
+  `is_connected`, `get_migration_status`, `get_forms`, …) never ask.
+- **One required boolean.** The request carries `{"approve": boolean}`. The message
+  names the display title and the database path and abbreviates the other arguments;
+  credential-named values (`connection_string`, `connection_ref`, any key containing
+  `password`/`pwd`/`secret`/`token`) are replaced, never echoed.
+- **Three outcomes.** Accept + approve runs the tool once with `confirm=True`, and every
+  later gate (write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`,
+  `ACCESS_MCP_ALLOW_DOC_WRITE`, allowed folders) still applies. Decline, cancel or
+  accept without approval returns exactly
+  `{"success": false, "error": "Cancelled by the user"}` (`isError: true`) without
+  calling the body.
+- **Falls back to today's behavior.** No declared elicitation capability, no request
+  context, or a failed `elicitation/create` leaves the call exactly as it was, so the
+  caller gets the existing confirm error. This is also what a client negotiating the
+  modern `2026-07-28` version sees: there the SDK raises `NoBackChannelError` for
+  `elicitation/create` (server-initiated requests are gone), so the gate falls back.
+- **The published contract did not move.** The wrapper publishes the wrapped signature
+  (the SDK reads `inspect.signature`, which follows `__wrapped__`, and its injected
+  `ctx` is excluded by `skip_names`), so `tools/list` for the `full` profile is
+  byte-identical to the pre-C1 baseline (`tests/unit/test_elicitation_confirm.py` pins
+  the digest).
+- **Verified through a real client.** An in-memory `mcp.client.Client` with an
+  `elicitation_callback` drives the accept/decline/cancel/approve=false outcomes; the
+  elicit call reuses C4's `anyio.from_thread.run` bridge, and the capability is checked
+  with `ctx.client_capabilities` before asking.
 
 ### C2. URL-mode elicitation for linked databases
 `2025-11-25` added URL-mode elicitation (SEP-1036) for flows that must leave the

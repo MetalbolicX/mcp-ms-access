@@ -13,6 +13,10 @@ Registration also publishes the shared result ``outputSchema`` (spec B2/S1):
 :func:`attach_result_envelope` rewrites each tool's return annotation to
 ``Annotated[CallToolResult, ResultEnvelope]``, so no tool signature carries the
 schema by hand.
+
+Registration is also where the confirm gate asks the human (spec C1/S2): every tool
+whose annotation is not :data:`READ_ONLY` and that takes ``confirm`` is registered as
+:func:`gate_confirm`'s wrapper instead of the bare function, so no tool body changes.
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ from typing import Annotated, Any, TypeAlias
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
+
+from ._elicitation import gate_confirm
 
 ToolFn: TypeAlias = Callable[..., Any]
 ToolRegistry: TypeAlias = dict[str, tuple[ToolFn, str, ToolAnnotations]]
@@ -135,10 +141,20 @@ def attach_result_envelope(fn: ToolFn) -> ToolFn:
 
 
 def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
-    """Register every (name -> (fn, description, annotations)) entry with the MCPServer instance."""
+    """Register every (name -> (fn, description, annotations)) entry with the MCPServer instance.
+
+    The envelope is attached to the tool function itself before any wrapper is built, so
+    the published ``outputSchema`` comes from that one annotation either way. A tool is
+    then registered through the confirm gate exactly when it is not :data:`READ_ONLY`
+    and its signature takes ``confirm`` (spec C1/S2); the wrapper keeps the published
+    ``inputSchema`` identical because the SDK reads the wrapped signature.
+    """
     for name, (fn, description, classification) in tools.items():
+        registered = attach_result_envelope(fn)
+        if classification != READ_ONLY:
+            registered = gate_confirm(registered, title=derive_title(name))
         mcp.add_tool(
-            attach_result_envelope(fn),
+            registered,
             name=name,
             title=derive_title(name),
             description=description,

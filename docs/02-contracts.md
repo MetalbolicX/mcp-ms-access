@@ -345,6 +345,48 @@ contract moves: `inputSchema`, `title`, `annotations` and `outputSchema` for eve
 of the `full` profile are byte-identical to the pre-C4 baseline
 (`tests/unit/test_progress_notifications.py` pins the digest).
 
+## MCP confirm gate and elicitation
+
+Every tool whose annotation is not `READ_ONLY` and whose signature takes `confirm` is
+registered through one wrapper for the `confirm` gate (`gate_confirm` in
+`mcp_tools/_elicitation.py`, applied by `register_tools`), so no tool body, write
+policy or environment gate changed. On the `full` profile that is **75 of 131 tools**
+(`tests/unit/test_elicitation_confirm.py` derives the set from the registry).
+Read-only tools that merely accept `confirm` (`get_er_diagram`, `is_connected`,
+`get_migration_status`, `get_forms`, …) are not gated and never ask.
+
+| Call | Outcome |
+|---|---|
+| `confirm=true` | runs exactly as before; no question is asked |
+| no `confirm=true`, client declared elicitation, user approves | one `elicitation/create`, then the tool runs **once** with `confirm=True`; write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`, `ACCESS_MCP_ALLOW_DOC_WRITE` and the allowed folders still decide |
+| no `confirm=true`, decline / cancel / accept without approval | `{"success": false, "error": "Cancelled by the user"}` with `isError: true`; the tool body never runs |
+| no `confirm=true`, no declared capability, no request context, or the request fails | no question; the tool runs with `confirm` as passed, so the caller gets exactly today's confirm error |
+
+The question carries a single required boolean, `approve`. Its message names the tool's
+display title (`derive_title`) and, when the call has one, the `path`, and abbreviates
+the other arguments. No credential value is ever rendered: `connection_string` and
+`connection_ref` values, any key containing `password`, `pwd`, `secret` or `token`
+(at any nesting depth), and any string `ms_access_mcp.credentials.contains_credential`
+recognises are replaced with `<redacted>`.
+
+The gate is best-effort by design (fail toward the existing behavior): it checks
+`ctx.client_capabilities` before asking, reuses C4's `anyio.from_thread.run` bridge
+because sync tools run on a worker thread, and any failure leaves the call untouched.
+At the modern `2026-07-28` protocol version the SDK raises `NoBackChannelError` for
+server-initiated requests, so a modern client always takes the fallback path and sees
+today's behavior; the legacy `initialize` handshake (what MCP clients negotiate today)
+carries the back-channel.
+
+The wrapper publishes the wrapped signature, and the SDK builds both schemas from
+`inspect.signature` (following `functools.wraps`' `__wrapped__`) while excluding the
+injected `Context` parameter with `skip_names`, so every tool's `inputSchema`, `title`,
+`annotations` and `outputSchema` stay byte-identical: `tests/unit/test_elicitation_confirm.py`
+pins the `full`-profile `tools/list` digest and keeps
+`tests/unit/test_output_schema.py` unchanged. Guard tests also cover the accepted,
+declined/cancelled, fallback (missing capability and failing request), read-only and
+message-redaction paths through a real in-memory `mcp.client.Client`, including
+`transfer_data`'s progress notifications (C4) through the wrapper.
+
 ## Credentials contract
 
 - **Password resolution** (`credentials.py:244-278`): local
