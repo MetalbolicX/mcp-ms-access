@@ -57,3 +57,8 @@ Risk: item 4 (crossing from the worker thread to the event loop).
   connection_string are set". C4 tests stub `_resolve_connect_arg`.
 - L5 Native review of T1 `9a09836` (risk lens, escalated item 4): review-cfe39f6860e0bc75 approved
   and acknowledged, no findings.
+- L6 (user: "Fix it next, before C1"): the L4 defect is fixed on `fix/migration-connection-ambiguity`:
+  the two tools pass an unset connection field as `None`. Tests
+  `tests/unit/test_migration_connection_resolution.py` (RED 8 failed / 4 passed on the old code,
+  GREEN after); `test_mcp_migration.py` expectation updated from `""` to `None`. Unit 2775 passed,
+  3 skipped.

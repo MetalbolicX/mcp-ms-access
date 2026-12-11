@@ -111,8 +111,10 @@ def upload_schema(
 
     result = uc.upload_schema(
         target_type=parsed.target_type,
-        connection_string=parsed.connection_string,
-        connection_ref=parsed.connection_ref,
+        # The params model defaults both fields to ""; pass an unset one as None so the
+        # use case sees exactly one connection argument instead of an ambiguous pair.
+        connection_string=parsed.connection_string or None,
+        connection_ref=parsed.connection_ref or None,
         schema_json=parsed.schema_payload,
         confirm=confirm,
     )
@@ -164,8 +166,10 @@ def transfer_data(
 
     result = uc.transfer_data(
         target_type=parsed.target_type,
-        connection_string=parsed.connection_string,
-        connection_ref=parsed.connection_ref,
+        # The params model defaults both fields to ""; pass an unset one as None so the
+        # use case sees exactly one connection argument instead of an ambiguous pair.
+        connection_string=parsed.connection_string or None,
+        connection_ref=parsed.connection_ref or None,
         database_path=path,
         schema_json=parsed.schema_payload,
         transfer_mode=parsed.transfer_mode,

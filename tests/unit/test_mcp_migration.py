@@ -371,13 +371,13 @@ class TestParsedParamForwarding:
     """Positive controls — valid params reach the use case with live defaults preserved."""
 
     def test_upload_schema_minimal_valid_params_forward_defaults(self, monkeypatch):
-        """upload_schema forwards empty-string/connection_ref and schema_json={} defaults."""
+        """upload_schema forwards an unset connection_string as None, connection_ref and schema_json={}."""
         captured = _fake_migration_uc(monkeypatch)
         fn, _desc, _ann = migration._TOOLS["upload_schema"]
         fn(path="dummy.mdb", params={"target_type": "sqlite", "connection_ref": "dw"}, confirm=True)
         kwargs = captured["upload_schema"]["kwargs"]
         assert kwargs["target_type"] == "sqlite"
-        assert kwargs["connection_string"] == ""
+        assert kwargs["connection_string"] is None
         assert kwargs["connection_ref"] == "dw"
         assert kwargs["schema_json"] == {}
         assert kwargs["confirm"] is True
