@@ -29,11 +29,23 @@ C1; `odd/tasks/output-schema.md` L1).
   (which tools, the three outcomes, the fallback); `docs/mcp-protocol-upgrades.md` marks C1
   applied.
 
+- S8 (review note 1): the elicitation has a deadline, `ELICITATION_TIMEOUT_SECONDS = 300` in
+  `mcp_tools/_elicitation.py`. When the client has not answered by then, the gate stops waiting and
+  takes the S5 fallback (the tool runs with `confirm` as passed, so the caller gets today's confirm
+  error); the tool's worker thread is released.
+- S9 (review note 2): the `path` argument in the elicitation message goes through the same
+  credential screening as every other argument (a value matching `contains_credential` shows as
+  `<redacted>`); an ordinary database path is still shown, abbreviated as before.
+- S10 (review note 3): when the gate cannot ask because sending the elicitation failed or timed out,
+  it logs one WARNING on the module logger naming the tool and the failure kind (exception type or
+  "timeout"), never the argument values. A client that simply lacks the capability is not logged.
+
 ## Tasks
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2) | `37cc117`, review-6ba9122483ad4817 approved |
+| T2 | S8-S10 | worker, test-first, one commit; native review (Risk: item 2) | |
 
 Risk: item 2 (changes how a safety gate is satisfied).
 
@@ -75,3 +87,4 @@ Risk: item 2 (changes how a safety gate is satisfied).
   through `_sanitize`/`contains_credential` like the other arguments.
   SUGGESTION R1-silent-gate-degradation (`_elicitation.py:122-124`): elicitation failures are logged
   only at DEBUG.
+- L5 (user): "Fix notes 1-3 first, then merge and push" -- S8-S10, task T2; then merge and push.
