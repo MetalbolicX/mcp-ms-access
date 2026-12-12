@@ -33,7 +33,7 @@ C1; `odd/tasks/output-schema.md` L1).
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2) | |
+| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2) | `37cc117`, review-6ba9122483ad4817 approved |
 
 Risk: item 2 (changes how a safety gate is satisfied).
 
@@ -64,3 +64,14 @@ Risk: item 2 (changes how a safety gate is satisfied).
   SDK has no server-to-client requests (`NoBackChannelError`), so those clients get today's confirm
   error (S5). Parent read the wrapper and the four outcomes. Unit 2796 passed, 3 skipped; ruff
   clean; pyright 0.
+- L4 Native review of T1 `37cc117` (risk lens, escalated item 2; first attempt interrupted with no
+  lineage, and the checkout had been switched to `main` from outside the session -- parent switched
+  back, nothing lost): review-6ba9122483ad4817 approved and acknowledged. Parent reran the unit suite:
+  2796 passed, 3 skipped; ruff clean; pyright 0. Advisories (follow-ups):
+  WARNING R1-elicit-no-timeout (`_elicitation.py:121`): no deadline on the elicitation, so a client
+  that declares the capability and never answers holds the tool's worker thread, where the baseline
+  returned the confirm error at once.
+  WARNING R1-path-redaction-gap (`_elicitation.py:159`): `path` is only abbreviated, not passed
+  through `_sanitize`/`contains_credential` like the other arguments.
+  SUGGESTION R1-silent-gate-degradation (`_elicitation.py:122-124`): elicitation failures are logged
+  only at DEBUG.
