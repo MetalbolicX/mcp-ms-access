@@ -123,27 +123,6 @@ def _assert_1_based_monotonic(calls: list[tuple[float, float | None, str | None]
     assert len(set(progress)) == len(progress)
 
 
-def _serializable_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serialize tool results tolerantly, to isolate a pre-existing, unrelated defect.
-
-    ``MaintenanceUseCases.backup`` returns ``backup_path``/``manifest_path`` as
-    ``pathlib.Path`` objects, so ``maintenance_backup`` fails while encoding its own
-    result (``TypeError: Object of type WindowsPath is not JSON serializable``) before
-    any progress question is involved. That defect is at HEAD, out of this task's scope,
-    reported to the parent and NOT fixed here; this shim isolates it so the module stays
-    about notifications, the same way ``tests/unit/test_progress_notifications.py``
-    stubs the unrelated connection-resolution defect.
-    """
-    from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
-
-    real = maintenance_tools.to_mcp_result
-    monkeypatch.setattr(
-        maintenance_tools,
-        "to_mcp_result",
-        lambda result: real(json.loads(json.dumps(result, default=str))),
-    )
-
-
 # =============================================================================
 # S2: export_data (application layer - the row loop lives there)
 # =============================================================================
@@ -578,7 +557,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
         source = self._source(tmp_path)
         recorder = _Recorder()
 
@@ -603,7 +581,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
         source = self._source(tmp_path, size=12)
         recorder = _Recorder()
 
@@ -622,7 +599,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
         source = self._source(tmp_path, size=64)
         arguments = {"path": str(source), "params": {"retention": 1}, "confirm": True}
 
@@ -646,7 +622,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
 
         with_progress = asyncio.run(
             _call_tool(
@@ -674,7 +649,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
         source = self._source(tmp_path, size=32)
         recorder = _Recorder()
 
@@ -695,7 +669,6 @@ class TestMaintenanceBackupReportsProgress:
         from ms_access_mcp.mcp_tools import maintenance as maintenance_tools
 
         monkeypatch.setattr(maintenance_tools, "allowed_dirs_from_env", lambda: [tmp_path])
-        _serializable_results(monkeypatch)
         source = self._source_in(tmp_path, 32, "baseline.accdb")
         arguments = {"path": str(source), "params": {"retention": 5}, "confirm": True}
         baseline = asyncio.run(_call_tool("maintenance_backup", arguments))

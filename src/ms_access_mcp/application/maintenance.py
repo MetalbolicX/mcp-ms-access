@@ -272,8 +272,8 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
 
         return _ok(
             data={
-                "backup_path": backup_file,
-                "manifest_path": manifest_path,
+                "backup_path": str(backup_file),
+                "manifest_path": str(manifest_path),
                 "manifest": manifest,
                 "kept": kept,
                 "pruned": pruned,
@@ -427,7 +427,7 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
                 return _ok(
                     data={
                         "dev_path": dev_path,
-                        "manifest_path": manifest_path,
+                        "manifest_path": str(manifest_path),
                         "discarded_at": datetime.now(UTC).isoformat(),
                     }
                 )

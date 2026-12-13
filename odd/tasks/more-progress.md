@@ -25,6 +25,10 @@ other long-running tools. Branch `feat/more-progress` from main `02825de`.
   process, report only what the server process can observe without new inter-process plumbing
   (for example one notification when each stage starts and finishes) and record that limit in the
   Log; do not add IPC for progress.
+- S8 (user: "Fix it in this feature"): `maintenance_backup` and `maintenance_discard_dev_copy`
+  return `backup_path`/`manifest_path` as strings, so the tools report their result instead of
+  failing with `TypeError: Object of type WindowsPath is not JSON serializable` after the work is
+  done.
 - S6: the published contract is unchanged: `tools/list` digest
   `14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e` for the `full` profile, the C1
   gated set (75) and C4 behavior stay as they are.
@@ -38,6 +42,7 @@ other long-running tools. Branch `feat/more-progress` from main `02825de`.
 | T1 | S1-S4, S6 | worker A (export, backup, salvage), test-first, one commit | |
 | T2 | S1, S5, S6 | worker B (documentation pipeline), test-first, one commit | |
 | T3 | S7 | parent, docs, one commit | |
+| T4 | S8 | parent inline, test-first, one commit | |
 
 Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unchanged.
 
