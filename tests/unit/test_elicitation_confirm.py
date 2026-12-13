@@ -19,6 +19,12 @@ Expected outcomes, one per spec:
 - S5: no declared capability (or a failing elicitation) leaves today's result untouched
   and sends nothing.
 - S6: the ``tools/list`` contract of the ``full`` profile stays byte-identical.
+- S8: an unanswered elicitation stops after ``ELICITATION_TIMEOUT_SECONDS`` and takes the
+  S5 fallback: today's confirm error, the tool body released, and the session still works.
+- S9: a ``path`` that looks like a credential is redacted like every other value; an
+  ordinary path is still shown, abbreviated as before.
+- S10: a failed or timed-out send logs exactly one warning (tool title + failure kind,
+  never argument values); a missing capability and a decline/cancel log nothing.
 """
 
 from __future__ import annotations
@@ -27,8 +33,11 @@ import asyncio
 import hashlib
 import inspect
 import json
+import logging
+import time
 from typing import Any
 
+import anyio
 import pytest
 from mcp.client import Client
 from mcp.types import INVALID_REQUEST, ElicitResult, ErrorData
@@ -44,7 +53,7 @@ from ms_access_mcp.mcp_tools import (
     migration,
     versioning,
 )
-from ms_access_mcp.mcp_tools._elicitation import gate_confirm
+from ms_access_mcp.mcp_tools._elicitation import ELICITATION_TIMEOUT_SECONDS, gate_confirm
 from ms_access_mcp.mcp_tools._registry import READ_ONLY, derive_title
 from ms_access_mcp.server import build_server
 
@@ -123,6 +132,44 @@ def _call(
             return await connected.call_tool(tool, arguments)
 
     return asyncio.run(scenario())
+
+
+class _SilentThenApprovingElicitor:
+    """S8: never answers the first request, approves every later one."""
+
+    def __init__(self) -> None:
+        #: The message of every elicitation/create the server sent.
+        self.requests: list[str] = []
+
+    async def __call__(self, context: Any, params: Any) -> ElicitResult:
+        self.requests.append(params.message)
+        if len(self.requests) == 1:
+            # A client that declared the capability and never answers; the gate must
+            # enforce its own deadline instead of holding this worker thread forever.
+            await anyio.Event().wait()
+        return ElicitResult(action="accept", content={"approve": True})
+
+
+#: S10: the module logger that must carry the one warning.
+_MODULE_LOGGER = "ms_access_mcp.mcp_tools._elicitation"
+
+#: S8: a value the timeout warning must never echo.
+_TIMEOUT_SQL = "SELECT secret_column FROM timeout_marker"
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """Return the gate's own WARNING records (caplog must be at WARNING or lower)."""
+    return [record for record in caplog.records if record.levelno == logging.WARNING and record.name == _MODULE_LOGGER]
+
+
+def _message_for_path(path: str) -> str:
+    """S9: the elicitation message a call with *path* produces."""
+    elicitor = _Elicitor(approve=True)
+
+    _call("core", "execute_raw_sql", {"path": path, "sql": "SELECT 1"}, elicitor)
+
+    assert len(elicitor.requests) == 1
+    return elicitor.requests[0][0]
 
 
 def _envelope(result: Any) -> dict[str, Any]:
@@ -435,6 +482,127 @@ class TestElicitationMessage:
         assert "..." in message
         assert "Baseline" not in message
         assert len(message) < 500
+
+
+# =============================================================================
+# S9: the path is screened like every other argument, and still shown
+# =============================================================================
+
+
+class TestPathScreening:
+    """S9: a credential-shaped path is redacted; an ordinary path is still shown."""
+
+    def test_credential_shaped_path_is_redacted(self):
+        message = _message_for_path("C:/data/PWD=hunter2/Db.accdb")
+
+        assert "path=<redacted>" in message
+        assert "hunter2" not in message
+        # The whole value is replaced, not just the credential part of it.
+        assert "Db.accdb" not in message
+
+    def test_ordinary_path_is_still_shown(self):
+        message = _message_for_path("C:/data/My Db.accdb")
+
+        assert "path=C:/data/My Db.accdb" in message
+        assert "<redacted>" not in message
+
+    def test_ordinary_long_path_is_still_abbreviated(self):
+        message = _message_for_path("C:/data/" + "nested/" * 20 + "My Db.accdb")
+
+        assert "path=C:/data/nested/" in message
+        assert message.count("nested/") < 20
+        assert "..." in message
+        assert "<redacted>" not in message
+
+
+# =============================================================================
+# S8: the elicitation has a deadline and the fallback releases the worker
+# =============================================================================
+
+
+class TestElicitationDeadline:
+    """S8: an unanswered request times out into the S5 fallback and cancels cleanly."""
+
+    def test_deadline_is_five_minutes(self):
+        assert ELICITATION_TIMEOUT_SECONDS == 300
+
+    def test_timeout_takes_the_fallback_and_the_session_still_works(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ):
+        monkeypatch.setattr(f"{_MODULE_LOGGER}.ELICITATION_TIMEOUT_SECONDS", 0.2)
+        elicitor = _SilentThenApprovingElicitor()
+        arguments = {"path": "", "sql": _TIMEOUT_SQL}
+
+        async def scenario() -> tuple[Any, Any, float]:
+            client = Client(build_server("core"), mode="legacy", elicitation_callback=elicitor)
+            async with client as connected:
+                started = time.monotonic()
+                timed_out = await connected.call_tool("execute_raw_sql", arguments)
+                elapsed = time.monotonic() - started
+                approved = await connected.call_tool("execute_raw_sql", arguments)
+                return timed_out, approved, elapsed
+
+        with caplog.at_level(logging.WARNING):
+            timed_out, approved, elapsed = asyncio.run(scenario())
+
+        # The gate stopped waiting and left the call exactly as today (S5).
+        assert elapsed < 5
+        assert _envelope(timed_out) == {"success": False, "error": WRITE_POLICY_ERROR}
+        assert timed_out.is_error is True
+        # The same client still works: the second request is answered and runs the body.
+        assert len(elicitor.requests) == 2
+        assert _envelope(approved) == {"success": False, "error": "Not connected"}
+        # One warning names the tool and the failure kind, never the arguments.
+        warnings = _warnings(caplog)
+        assert len(warnings) == 1
+        text = warnings[0].getMessage()
+        assert derive_title("execute_raw_sql") in text
+        assert "timeout" in text
+        assert _TIMEOUT_SQL not in text
+        assert "secret_column" not in text
+
+
+# =============================================================================
+# S10: failed or timed-out sends log one warning; capability/decline/cancel do not
+# =============================================================================
+
+
+class TestGateLogging:
+    """S10: one warning per failure, naming the title and kind, never values."""
+
+    def test_send_failure_logs_one_warning_with_the_exception_class(self, caplog: pytest.LogCaptureFixture):
+        elicitor = _Elicitor(fail=True)
+
+        with caplog.at_level(logging.WARNING):
+            result = _call("core", "execute_raw_sql", {"path": "", "sql": _TIMEOUT_SQL}, elicitor)
+
+        assert _envelope(result) == {"success": False, "error": WRITE_POLICY_ERROR}
+        warnings = _warnings(caplog)
+        assert len(warnings) == 1
+        text = warnings[0].getMessage()
+        assert derive_title("execute_raw_sql") in text
+        # The SDK surfaces the client's error as ``MCPError``.
+        assert "MCPError" in text
+        assert _TIMEOUT_SQL not in text
+        assert "secret_column" not in text
+
+    def test_client_without_the_capability_logs_nothing(self, caplog: pytest.LogCaptureFixture):
+        with caplog.at_level(logging.WARNING):
+            result = _call("core", "execute_raw_sql", {"path": "", "sql": _TIMEOUT_SQL})
+
+        assert _envelope(result) == {"success": False, "error": WRITE_POLICY_ERROR}
+        assert _warnings(caplog) == []
+
+    def test_decline_and_cancel_log_nothing(self, caplog: pytest.LogCaptureFixture):
+        for action in ("decline", "cancel"):
+            caplog.clear()
+            elicitor = _Elicitor(action=action, approve=True)
+
+            with caplog.at_level(logging.WARNING):
+                result = _call("core", "execute_raw_sql", {"path": "", "sql": _TIMEOUT_SQL}, elicitor)
+
+            assert _envelope(result) == CANCELLED
+            assert _warnings(caplog) == []
 
 
 # =============================================================================

@@ -88,3 +88,9 @@ Risk: item 2 (changes how a safety gate is satisfied).
   SUGGESTION R1-silent-gate-degradation (`_elicitation.py:122-124`): elicitation failures are logged
   only at DEBUG.
 - L5 (user): "Fix notes 1-3 first, then merge and push" -- S8-S10, task T2; then merge and push.
+- L6 T2 evidence (worker, resumed after a session shutdown cancelled the first run at RED; parent
+  reran the suite): deadline enforced loop-side (`_elicit_under_deadline`, `anyio.fail_after`, called
+  through `anyio.from_thread.run`); RED was a 25 s hang on an unanswered elicitation. After a 0.2 s
+  timeout the call returns the confirm error in under 5 s and a second approved call on the same
+  client runs. `path` screened like other values. One WARNING per send failure/timeout with title and
+  kind only. Unit 2804 passed, 3 skipped; ruff clean; pyright 0.

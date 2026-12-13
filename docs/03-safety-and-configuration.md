@@ -45,10 +45,11 @@ The confirmation may also come from the human on the other end of the MCP connec
 (C1, `mcp_tools/_elicitation.py`). It is still only **one** of the layered gates: for
 every tool that is not `READ_ONLY` and takes `confirm` (75 of the 131 tools of the
 `full` profile), a call without `confirm=true` sends one `elicitation/create` asking to
-approve it. The message names the display title and the database path, abbreviates the
-other arguments, and replaces every credential-named value (`connection_string`,
+approve it. The message names the display title and the database path, abbreviates every
+value, and replaces every credential-named value (`connection_string`,
 `connection_ref`, anything containing `password`/`pwd`/`secret`/`token`) with
-`<redacted>`. Accept with approval then runs the tool once with `confirm=True`, so gates
+`<redacted>`; the `path` is screened the same way, so a credential-shaped path is
+redacted too. Accept with approval then runs the tool once with `confirm=True`, so gates
 1, 2 and 4 above still decide whether it may write. Decline, cancel or accept without
 approval returns `{"success": false, "error": "Cancelled by the user"}` with
 `isError: true` and never calls the tool body. Read-only tools that accept `confirm`
@@ -58,8 +59,14 @@ Nothing is ever asked when the client did not declare the elicitation capability
 there is no request context, or when sending the request fails (a modern-protocol
 client has no back-channel, which the SDK reports as `NoBackChannelError`): the call
 then runs with `confirm` exactly as passed, so the caller sees today's confirm error.
-The fallback can only ever leave the old gate in place, never bypass it, and an
-approval never skips a later check.
+The same fallback applies when the client declares the capability but never answers:
+the wait is bounded by `ELICITATION_TIMEOUT_SECONDS` (300 s), after which the pending
+`elicitation/create` is cancelled (the SDK sends its courtesy `notifications/cancelled`)
+and the tool's worker thread returns, leaving the session usable for later calls. A
+failed or timed-out send logs exactly one WARNING naming the tool and the failure kind
+(exception class or `timeout`), never an argument value; a client without the
+capability, and a decline or cancel, log nothing. The fallback can only ever leave the
+old gate in place, never bypass it, and an approval never skips a later check.
 
 Read-only sessions also refuse writes that arrive as SQL text. `query_data` and
 `analyze_query` (when it executes) accept only a read query — a statement that

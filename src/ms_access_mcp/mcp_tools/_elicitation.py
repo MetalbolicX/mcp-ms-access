@@ -18,6 +18,9 @@ the input schema with ``skip_names`` (``.../tools/base.py:89,99-105``).
 Fail toward today's behavior (S5): no ``Context``, no declared elicitation capability, a
 non-worker thread, or any failure while sending all leave the call exactly as it was -
 the tool runs with ``confirm`` as passed and the caller sees the existing confirm error.
+An unanswered request stops waiting after :data:`ELICITATION_TIMEOUT_SECONDS` (S8) and
+takes the same fallback, and every send failure or timeout logs one warning naming the
+tool and the failure kind, never the argument values (S10).
 """
 
 from __future__ import annotations
@@ -37,12 +40,22 @@ from pydantic import BaseModel
 
 from ..credentials import contains_credential
 
-__all__ = ["ApprovalRequest", "cancelled_result", "describe_call", "elicit_approval", "gate_confirm"]
+__all__ = [
+    "ApprovalRequest",
+    "ELICITATION_TIMEOUT_SECONDS",
+    "cancelled_result",
+    "describe_call",
+    "elicit_approval",
+    "gate_confirm",
+]
 
 _log = logging.getLogger(__name__)
 
 #: S4: the verbatim cancellation envelope of every non-approving outcome.
 CANCELLED_MESSAGE = "Cancelled by the user"
+
+#: S8: how long the gate waits for the client's answer before taking the S5 fallback.
+ELICITATION_TIMEOUT_SECONDS = 300
 
 #: S3: the longest value rendered before the message abbreviates it.
 _MAX_VALUE_CHARS = 60
@@ -109,7 +122,8 @@ def elicit_approval(ctx: Context | None, title: str, arguments: Mapping[str, Any
 
     Returns:
         ``True`` for an accepted approval, ``False`` for decline/cancel/no approval
-        (S4), and ``None`` when the gate cannot ask and must fall back (S5).
+        (S4), and ``None`` when the gate cannot ask and must fall back (S5), including
+        when the client did not answer within :data:`ELICITATION_TIMEOUT_SECONDS` (S8).
     """
     if not _supports_elicitation(ctx):
         return None
@@ -117,15 +131,45 @@ def elicit_approval(ctx: Context | None, title: str, arguments: Mapping[str, Any
     try:
         # Sync tools run on an AnyIO worker thread (``func_metadata.call_fn``), so
         # ``from_thread.run`` is what reaches the event loop; the same bridge proves
-        # in C4's ``_progress.report_progress``.
-        result = anyio.from_thread.run(ctx.elicit, message, ApprovalRequest)  # type: ignore[union-attr]
-    except Exception:
-        _log.debug("elicitation could not be sent; keeping the confirm gate", exc_info=True)
+        # in C4's ``_progress.report_progress``. The helper, not this thread, owns the
+        # S8 deadline, so an unanswered request cannot pin the worker forever.
+        result = anyio.from_thread.run(_elicit_under_deadline, ctx, message)  # type: ignore[union-attr]
+    except TimeoutError:
+        # S8/S10: the deadline elapsed. One warning names the tool and the kind; the
+        # fallback is S5's (``None``), so the caller sees today's confirm error.
+        _log.warning("confirm gate could not ask for %r: timeout", title)
+        return None
+    except Exception as exc:
+        # S10: the kind of failure only, never the argument values.
+        _log.warning("confirm gate could not ask for %r: %s", title, type(exc).__name__)
         return None
     if getattr(result, "action", None) != "accept":
         return False
     data = getattr(result, "data", None)
     return getattr(data, "approve", None) is True
+
+
+async def _elicit_under_deadline(ctx: Context, message: str) -> Any:
+    """Await the client's answer, bounded by :data:`ELICITATION_TIMEOUT_SECONDS` (S8).
+
+    Runs on the event loop through ``anyio.from_thread.run``. On expiry the cancel
+    scope raises ``TimeoutError`` *and* cancels the pending ``elicitation/create``:
+    the SDK then writes the courtesy ``notifications/cancelled`` and drops its waiter
+    (``mcp.shared.jsonrpc_dispatcher`` abandon path), so the session stays usable and
+    the worker thread blocked in ``from_thread.run`` is released.
+
+    Args:
+        ctx: The tool's injected ``Context``.
+        message: The already-redacted question.
+
+    Returns:
+        The client's ``ElicitationResult``.
+
+    Raises:
+        TimeoutError: When the client did not answer within the deadline.
+    """
+    with anyio.fail_after(ELICITATION_TIMEOUT_SECONDS):
+        return await ctx.elicit(message, ApprovalRequest)
 
 
 def cancelled_result() -> CallToolResult:
@@ -140,11 +184,12 @@ def describe_call(title: str, arguments: Mapping[str, Any]) -> str:
     """Return the elicitation message for one call (S3).
 
     The message names the tool's display title and, when the call has one, the database
-    path. Every other argument is abbreviated, and no credential value is ever rendered:
-    credential-named arguments (``connection_string``, ``connection_ref`` and any name
-    containing ``password``, ``pwd``, ``secret`` or ``token``) are replaced, nested keys
-    are treated the same way, and a value that itself looks like a credential
-    (:func:`ms_access_mcp.credentials.contains_credential`) is replaced too.
+    path. Every value is abbreviated (including the path), and no credential value is
+    ever rendered: credential-named arguments (``connection_string``, ``connection_ref``
+    and any name containing ``password``, ``pwd``, ``secret`` or ``token``) are replaced,
+    nested keys are treated the same way, and a value that itself looks like a credential
+    (:func:`ms_access_mcp.credentials.contains_credential`) is replaced too - the ``path``
+    value included (S9).
 
     Args:
         title: The tool's display title, for example ``"Upload Schema"``.
@@ -156,7 +201,9 @@ def describe_call(title: str, arguments: Mapping[str, Any]) -> str:
     details: list[str] = []
     path = arguments.get("path")
     if isinstance(path, str) and path:
-        details.append(f"path={_abbreviate(path)}")
+        # S9: the path goes through the same screening as every other value, so a
+        # credential-shaped path is redacted; an ordinary path stays abbreviated.
+        details.append(f"path={_describe_value('path', path)}")
     for key in sorted(arguments):
         if key in {"confirm", "path"}:
             continue

@@ -361,17 +361,27 @@ Read-only tools that merely accept `confirm` (`get_er_diagram`, `is_connected`,
 | no `confirm=true`, client declared elicitation, user approves | one `elicitation/create`, then the tool runs **once** with `confirm=True`; write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`, `ACCESS_MCP_ALLOW_DOC_WRITE` and the allowed folders still decide |
 | no `confirm=true`, decline / cancel / accept without approval | `{"success": false, "error": "Cancelled by the user"}` with `isError: true`; the tool body never runs |
 | no `confirm=true`, no declared capability, no request context, or the request fails | no question; the tool runs with `confirm` as passed, so the caller gets exactly today's confirm error |
+| no `confirm=true`, the client never answers | the same fallback once `ELICITATION_TIMEOUT_SECONDS` (300 s) elapses: the pending request is cancelled, the tool's worker thread is released, and the caller gets today's confirm error |
 
 The question carries a single required boolean, `approve`. Its message names the tool's
 display title (`derive_title`) and, when the call has one, the `path`, and abbreviates
 the other arguments. No credential value is ever rendered: `connection_string` and
 `connection_ref` values, any key containing `password`, `pwd`, `secret` or `token`
 (at any nesting depth), and any string `ms_access_mcp.credentials.contains_credential`
-recognises are replaced with `<redacted>`.
+recognises are replaced with `<redacted>` - the `path` value goes through the same
+screening, so a credential-shaped path is redacted while an ordinary path is still
+shown, abbreviated like every other value.
 
 The gate is best-effort by design (fail toward the existing behavior): it checks
 `ctx.client_capabilities` before asking, reuses C4's `anyio.from_thread.run` bridge
-because sync tools run on a worker thread, and any failure leaves the call untouched.
+because sync tools run on a worker thread, bounds the wait with an
+`anyio.fail_after(ELICITATION_TIMEOUT_SECONDS)` scope on the event-loop side (300 s), and
+any failure or timeout leaves the call untouched. Cancelling the awaited request is safe:
+the SDK writes the courtesy `notifications/cancelled` and drops its waiter, so the same
+session serves later calls normally. A failed or timed-out send logs exactly one WARNING
+on `ms_access_mcp.mcp_tools._elicitation` naming the tool title and the failure kind (the
+exception class name, or `timeout`), never an argument value; a client that merely lacks
+the capability, and a decline or cancel, log nothing.
 At the modern `2026-07-28` protocol version the SDK raises `NoBackChannelError` for
 server-initiated requests, so a modern client always takes the fallback path and sees
 today's behavior; the legacy `initialize` handshake (what MCP clients negotiate today)
@@ -383,9 +393,10 @@ injected `Context` parameter with `skip_names`, so every tool's `inputSchema`, `
 `annotations` and `outputSchema` stay byte-identical: `tests/unit/test_elicitation_confirm.py`
 pins the `full`-profile `tools/list` digest and keeps
 `tests/unit/test_output_schema.py` unchanged. Guard tests also cover the accepted,
-declined/cancelled, fallback (missing capability and failing request), read-only and
-message-redaction paths through a real in-memory `mcp.client.Client`, including
-`transfer_data`'s progress notifications (C4) through the wrapper.
+declined/cancelled, fallback (missing capability and failing request), deadline
+timeout, read-only, path-screening and message-redaction paths through a real in-memory
+`mcp.client.Client`, including the warning (and its absence) and `transfer_data`'s
+progress notifications (C4) through the wrapper.
 
 ## Credentials contract
 
