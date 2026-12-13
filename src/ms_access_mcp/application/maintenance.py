@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -24,7 +25,15 @@ from ..safety import WritePolicy, is_path_allowed
 from ._adapter_lifecycle import AdapterLifecycle
 from .protocols import MaintenanceAdapterProtocol
 
-__all__ = ["MaintenanceUseCases", "kill_access_processes"]
+__all__ = ["MaintenanceProgress", "MaintenanceUseCases", "kill_access_processes"]
+
+#: A layer-agnostic progress sink: ``(progress, total, message)``. ``total`` is ``None``
+#: when the operation cannot know it before the loop starts (spec S1).
+MaintenanceProgress = Callable[[int, int | None, str], None]
+
+#: S3: ``maintenance_backup`` reports at most this many notifications while copying/hashing
+#: one file, plus one for the final byte count.
+_BACKUP_PROGRESS_STEPS = 20
 
 
 def kill_access_processes(*, timeout: int = 30) -> tuple[list[str], list[str]]:
@@ -157,7 +166,28 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
     # Public Use Cases
     # -------------------------------------------------------------------------
 
-    def backup(self, path: str, *, retention: int | None = None) -> Result:
+    def backup(
+        self,
+        path: str,
+        *,
+        retention: int | None = None,
+        on_progress: MaintenanceProgress | None = None,
+    ) -> Result:
+        """Copy *path* into the backup folder, manifest it, then apply retention.
+
+        Args:
+            path: Source database file.
+            retention: How many backups of this file to keep (default ``DEFAULT_RETENTION``).
+            on_progress: Optional ``(progress, total, message)`` sink (spec S3). While the
+                backup bytes are copied and hashed it reports ``total`` = file size in
+                bytes at most about 20 times plus once for the final size; the per-file
+                copy itself is one ``shutil.copy2`` call, so the bytes are followed
+                through the hash pass over the same file. Each pruned backup then
+                reports once, numbered on the same monotonic scale (``size + pruned``).
+
+        Returns:
+            ``Ok`` with the backup/manifest paths, the manifest and the retention counts.
+        """
         if not Path(path).exists():
             return _err(f"Source not found: {path}")
         if not is_path_allowed(path, self._allowed_dirs):
@@ -176,9 +206,25 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
             return operation_error(e, label=f"Cannot backup {path}")
 
         sha256 = hashlib.sha256()
+        size_bytes = backup_file.stat().st_size
+        report_bytes = on_progress if size_bytes > 0 else None
+        # At most about ``_BACKUP_PROGRESS_STEPS`` notifications over the file, plus final.
+        byte_step = -(-size_bytes // _BACKUP_PROGRESS_STEPS) if report_bytes is not None else 0
+        next_mark = byte_step
+        hashed_bytes = 0
         with backup_file.open("rb") as f:
             for chunk in iter(lambda: f.read(8192), b""):
                 sha256.update(chunk)  # type: ignore[arg-type]
+                if report_bytes is None:
+                    continue
+                hashed_bytes += len(chunk)  # type: ignore[arg-type]
+                if hashed_bytes >= next_mark and hashed_bytes < size_bytes:
+                    while next_mark <= hashed_bytes:
+                        next_mark += byte_step
+                    report_bytes(hashed_bytes, size_bytes, f"Backed up {hashed_bytes} of {size_bytes} bytes")
+        if report_bytes is not None:
+            # The final count is its own notification and never repeats a mid-file one.
+            report_bytes(size_bytes, size_bytes, f"Backed up {size_bytes} of {size_bytes} bytes")
 
         manifest = {
             "source_path": path,
@@ -204,6 +250,7 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
         pruned = 0
         if len(existing_with_manifest) > retention_count:
             to_remove = existing_with_manifest[retention_count:]
+            prune_total = len(to_remove)
             for old_backup in to_remove:
                 try:
                     Path(old_backup).unlink()
@@ -211,6 +258,14 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
                     if manifest_to_remove.exists():
                         manifest_to_remove.unlink()
                     pruned += 1
+                    if on_progress is not None:
+                        # Same monotonic scale as the byte phase: the file size is the base
+                        # and the prune count extends the total (spec S3/S1).
+                        on_progress(
+                            size_bytes + pruned,
+                            size_bytes + prune_total,
+                            f"Pruned backup {Path(old_backup).name} ({pruned}/{prune_total})",
+                        )
                 except Exception:
                     pass
             kept = retention_count
@@ -560,13 +615,28 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
     # Rung 4 — salvage_database
     # -------------------------------------------------------------------------
 
-    def salvage_database(self, path: str, *, confirm: bool) -> Result:
+    def salvage_database(
+        self,
+        path: str,
+        *,
+        confirm: bool,
+        on_progress: MaintenanceProgress | None = None,
+    ) -> Result:
         """Rung 4: salvage data from a corrupt Access DB by copying tables to a fresh DB.
 
         Renames the original to ``<name>.corrupt-<timestamp.<ext>>``, creates a
         fresh database at the original path (matching the original format: .accdb
         or .mdb), then copies tables row-by-row from the corrupt file. Per-table
         try/except — a table that fails to open is recorded as lost, not fatal.
+
+        Args:
+            path: Path to the corrupt database file.
+            confirm: Must be True (destructive recovery).
+            on_progress: Optional ``(progress, total, message)`` sink (spec S4). Reports
+                once per table with ``total`` = number of tables and the table's name in
+                the message. The row-by-row copy loop itself runs inside the DAO backend
+                (:meth:`salvage_tables`), so these notifications follow the per-table
+                results the backend returns, in table order.
 
         Returns ``Ok`` with per-table ``{salvaged_rows, lost_tables}`` report.
         """
@@ -626,6 +696,11 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
                 )
 
             lost_tables = [r for r in table_reports if r["error"] is not None]
+            if on_progress is not None:
+                total_tables = len(table_reports)
+                for index, table_report in enumerate(table_reports, start=1):
+                    table_name = str(table_report.get("table_name", "<unknown>"))
+                    on_progress(index, total_tables, f"Salvaged table {table_name} ({index}/{total_tables})")
             return _ok(data={
                 "renamed_path": str(corrupt_path),
                 "new_path": path,

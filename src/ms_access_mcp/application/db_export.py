@@ -6,6 +6,7 @@ import csv
 import inspect
 import json
 import os
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +19,13 @@ from .xlsx_capability import IisamProviderProbe
 
 _ok = ok
 _err = err
+
+#: A layer-agnostic progress sink: ``(progress, total, message)``. ``total`` is ``None``
+#: when the export cannot know the row count before it starts writing (spec S1/S2).
+ExportProgress = Callable[[int, int | None, str], None]
+
+#: S2: at most one ``notifications/progress`` per this many rows written, plus a final one.
+_EXPORT_PROGRESS_EVERY_ROWS = 1000
 
 
 @cache
@@ -102,6 +110,7 @@ def export_data(
     output_path: str,
     format: Literal["csv", "json", "xlsx"] = "csv",
     sheet_name: str = "Sheet1",
+    on_progress: ExportProgress | None = None,
 ) -> Result:
     """Export table or query data to a file.
 
@@ -114,6 +123,10 @@ def export_data(
         format: Export format ("csv", "json", or "xlsx")
         sheet_name: Sheet name for xlsx export (default "Sheet1");
             must be 1-31 chars; ] not allowed; trailing $ is stripped.
+        on_progress: Optional ``(progress, total, message)`` sink (spec S2). Called at
+            most once per 1000 rows written plus once for the final count; ``total`` is
+            the row count when it is known before writing, else ``None``. Nothing is
+            reported for a zero-row export, because progress numbering is 1-based.
 
     Returns:
         Ok with rowcount, or Err
@@ -135,6 +148,7 @@ def export_data(
     if format == "xlsx":
         if isinstance(adapter, AccessAdapter):
             affected = adapter.export_table_to_xlsx(table_or_query, output_path)
+            _report_final_export_count(on_progress, affected)
             return _ok(rowcount=affected)
         if IisamProviderProbe.is_excel_provider_registered():
             if sheet_name_sanitized is None:
@@ -144,6 +158,7 @@ def export_data(
                 return sql_result
             sql = sql_result.data  # type: ignore[union-attr]
             affected = adapter.execute_raw_sql(sql)
+            _report_final_export_count(on_progress, affected)
             return _ok(rowcount=affected)
         msg = (
             "xlsx export on this backend requires either the 'access' "
@@ -164,6 +179,9 @@ def export_data(
 
         # Export to file
         if format == "csv":
+            # The CSV path streams: ``rows`` may be an adapter-side iterator, so the
+            # count is never materialized here. ``total`` is what the adapter reported.
+            total_rows = _reported_row_count(result) if on_progress is not None else None
             row_iterator = iter(rows)
             first_row = next(row_iterator, None)
             written_rows = 0
@@ -176,12 +194,40 @@ def export_data(
                     for row in row_iterator:
                         writer.writerow(row)
                         written_rows += 1
+                        if on_progress is not None and written_rows % _EXPORT_PROGRESS_EVERY_ROWS == 0:
+                            on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
+            if on_progress is not None and written_rows > 0 and written_rows % _EXPORT_PROGRESS_EVERY_ROWS != 0:
+                on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
             return _ok(rowcount=written_rows)
 
         # JSON remains a single document; its encoder needs the complete payload.
+        json_total = _row_count(rows) if on_progress is not None else None
         with Path(output_path).open("w", encoding="utf-8") as f:
             json.dump(rows, f, indent=2, default=str)
+
+        if on_progress is not None and json_total:
+            on_progress(json_total, json_total, f"Exported {json_total} rows")
 
         return _ok(rowcount=len(rows))
     except Exception as e:
         return operation_error(e)
+
+
+def _reported_row_count(result: Ok) -> int | None:
+    """Return the row count the adapter reported for a streaming export, if any (S2)."""
+    reported = result.rowcount
+    return reported if isinstance(reported, int) and reported > 0 else None
+
+
+def _row_count(rows: Any) -> int | None:
+    """Return ``len(rows)`` for a materialized row set, or ``None`` when it has no length."""
+    try:
+        return len(rows)
+    except TypeError:
+        return None
+
+
+def _report_final_export_count(on_progress: ExportProgress | None, affected: Any) -> None:
+    """Report the single notification an xlsx export can observe (one adapter call)."""
+    if on_progress is not None and isinstance(affected, int) and affected > 0:
+        on_progress(affected, affected, f"Exported {affected} rows")

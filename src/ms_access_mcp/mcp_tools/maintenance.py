@@ -15,14 +15,14 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
 
 from ..application.maintenance import MaintenanceUseCases
 from ..safety import allowed_dirs_from_env
 from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
-from .core import _result_to_dict, to_mcp_result
+from .core import _progress_sink, _result_to_dict, to_mcp_result
 
 __all__ = ["register", "to_mcp_result", "_TOOLS"]
 
@@ -87,11 +87,25 @@ def maintenance_backup(
     path: str,
     params: dict[str, Any] | None = None,
     confirm: bool = False,
+    ctx: Context | None = None,
 ) -> CallToolResult:
-    """Create a timestamped backup of the database file."""
+    """Create a timestamped backup of the database file.
+
+    Args:
+        path: Absolute path to the .accdb or .mdb file.
+        params: Optional dict with ``retention`` (how many backups of this file to keep).
+        confirm: Accepted for the shared confirm gate; a backup is not destructive.
+        ctx: Injected by the SDK (never part of the argument schema). Carries the
+            request context used for progress notifications.
+
+    Progress (spec S3): progress over the bytes copied and hashed, ``total`` = file size
+    in bytes, at most about 20 notifications per file plus a final one, then one
+    notification per pruned backup. Nothing is sent when the caller requested no
+    progress.
+    """
     retention = (params or {}).get("retention")
     uc = _new_maintenance(readonly=True)
-    result = uc.backup(path, retention=retention)
+    result = uc.backup(path, retention=retention, on_progress=_progress_sink(ctx))
     return to_mcp_result(_result_to_dict(result))
 
 
@@ -229,6 +243,7 @@ def maintenance_salvage_database(
     path: str,
     params: dict[str, Any] | None = None,
     confirm: bool = False,
+    ctx: Context | None = None,
 ) -> CallToolResult:
     """Salvage data from a corrupt .accdb (Rung 4 recovery).
 
@@ -236,9 +251,13 @@ def maintenance_salvage_database(
     a fresh .accdb, then copies tables row-by-row from the corrupt file.
     Per-table errors are recorded; the operation is not aborted on table loss.
     Confirm gate required.
+
+    Progress (spec S4): one notification per table processed, 1-based, ``total`` = number
+    of tables, message naming the table. Nothing is sent when the caller requested no
+    progress.
     """
     uc = _new_maintenance(readonly=False)
-    result = uc.salvage_database(path, confirm=confirm)
+    result = uc.salvage_database(path, confirm=confirm, on_progress=_progress_sink(ctx))
     return to_mcp_result(_result_to_dict(result))
 
 

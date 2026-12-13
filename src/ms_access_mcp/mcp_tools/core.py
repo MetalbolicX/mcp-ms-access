@@ -15,11 +15,12 @@ from collections.abc import Callable
 from functools import wraps
 from typing import Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 
 from ..application.database import DatabaseUseCases, Err, Ok
 from ..safety import allowed_dirs_from_env
+from ._progress import progress_callback, report_progress
 from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import registry
 
@@ -72,6 +73,40 @@ def _result_to_dict(result: Ok | Err) -> dict[str, Any]:
         lambda data, rowcount: {"success": True, "data": data, "rowcount": rowcount},
         lambda message: {"success": False, "error": message},
     )
+
+
+#: A layer-agnostic progress sink the tools hand to the application layer (spec S1).
+#: ``total`` is ``None`` when the operation cannot know it before the loop starts.
+ProgressSink = Callable[[int, int | None, str], None]
+
+
+def _progress_sink(ctx: Context | None) -> ProgressSink | None:
+    """Return the progress sink for *ctx*, or ``None`` when nothing can be reported (S1).
+
+    The shared helper (``mcp_tools/_progress.py``) decides whether the call may report at
+    all - no ``Context``, no request and no progress token all mean "send nothing" - and
+    forwards to ``Context.report_progress`` on the server's event loop. Its sink types
+    ``total`` as a known ``int``; an operation that learns its total only while running
+    passes ``None`` to :func:`report_progress`, which accepts it and omits ``total`` from
+    the notification.
+
+    Args:
+        ctx: The tool's SDK-injected ``Context``, or ``None`` for a direct/CLI call.
+
+    Returns:
+        A ``(progress, total, message)`` callable, or ``None``.
+    """
+    callback = progress_callback(ctx)
+    if callback is None:
+        return None
+
+    def _report(progress: int, total: int | None, message: str) -> None:
+        if total is None:
+            report_progress(ctx, progress, None, message)
+        else:
+            callback(progress, total, message)
+
+    return _report
 
 
 # =============================================================================
@@ -510,6 +545,7 @@ def export_data(
     out: str,
     format: Literal["csv", "json", "xlsx"] = "csv",
     sheet_name: str = "Sheet1",
+    ctx: Context | None = None,
 ) -> CallToolResult:
     """Export table or query data to a file (supports csv, json, xlsx).
 
@@ -519,11 +555,24 @@ def export_data(
         out: Output file path (must be within ACCESS_MCP_ALLOWED_DIRS).
         format: Export format — one of 'csv', 'json', 'xlsx'. Defaults to 'csv'.
         sheet_name: Sheet name for xlsx format. Defaults to 'Sheet1'.
+        ctx: Injected by the SDK (never part of the argument schema). Carries the
+            request context used for progress notifications.
+
+    Progress (spec S2): one notification per exported batch of rows, at most one per 1000
+    rows written plus a final one, progress = rows written so far, message
+    ``Exported <n> rows``. ``total`` is the row count when the adapter reports one before
+    writing, and omitted otherwise. Nothing is sent when the caller requested no progress.
     """
     db = _new_db(readonly=True)
     if (err := _open_or_err(db, path)) is not None:
         return err
-    result = db.export_data(source, out, format=format, sheet_name=sheet_name)
+    result = db.export_data(
+        source,
+        out,
+        format=format,
+        sheet_name=sheet_name,
+        on_progress=_progress_sink(ctx),
+    )
     return to_mcp_result(_result_to_dict(result))
 
 

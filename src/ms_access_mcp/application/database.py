@@ -34,6 +34,7 @@ from .db_admin import get_database_statistics as _get_db_stats
 from .db_admin import set_database_property as _set_db_prop
 from .db_analysis import generate_sql as _gen_sql
 from .db_analysis import get_er_diagram as _get_er
+from .db_export import ExportProgress
 from .db_export import export_data as _export_data
 from .sql_builder import is_read_query
 
@@ -1043,6 +1044,7 @@ class DatabaseUseCases:
         format: Literal["csv", "json", "xlsx"] = "csv",
         connection_name: str = "default",
         sheet_name: str = "Sheet1",
+        on_progress: ExportProgress | None = None,
     ) -> Result:
         """Export table or query data to a file.
 
@@ -1053,6 +1055,9 @@ class DatabaseUseCases:
             connection_name: Connection to use
             sheet_name: Sheet name for xlsx export (default "Sheet1");
                 must be 1-31 chars; ] not allowed; trailing $ is stripped.
+            on_progress: Optional ``(progress, total, message)`` sink forwarded to
+                :func:`ms_access_mcp.application.db_export.export_data` (spec S2);
+                ``None`` keeps the previous behavior exactly.
 
         Returns:
             Ok with rowcount, or Err
@@ -1062,7 +1067,16 @@ class DatabaseUseCases:
         adapter = self._get_adapter(connection_name)
         if adapter is None:
             return _err("Not connected")
-        return _export_data(adapter, self._policy, self._allowed_dirs, table_or_query, output_path, format, sheet_name)
+        return _export_data(
+            adapter,
+            self._policy,
+            self._allowed_dirs,
+            table_or_query,
+            output_path,
+            format,
+            sheet_name,
+            on_progress,
+        )
 
     # -------------------------------------------------------------------------
     # Database Properties
