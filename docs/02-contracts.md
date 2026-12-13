@@ -16,7 +16,7 @@ with `ok()/err()` helpers.
 |---|---|---|
 | MCP tool | Single `TextContent` with `json.dumps(dict)`; the same dict as `structuredContent`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py` `to_mcp_result` |
 | MCP dict shape | Ok → `{"success": true, "data", "rowcount"}`; Err → `{"success": false, "error"}` | `core.py:54-59` |
-| MCP `outputSchema` | One shared, permissive envelope on every tool (131 in the `full` profile): `success` (boolean) required, optional `data` (any JSON), `rowcount` (integer or null, default null), `error` (string or null, default null), `additionalProperties: true` so per-tool shapes still validate; attached once at registration, never per tool | `mcp_tools/_registry.py` `ResultEnvelope` + `attach_result_envelope` in `register_tools` |
+| MCP `outputSchema` | One shared, permissive envelope on every tool (131 in the `full` profile): `success` (boolean) required, optional `data` (any JSON), `rowcount` (integer or null, default null), `error` (string or null, default null), `additionalProperties: true` so per-tool shapes still validate; declared once and attached at registration by a per-tool callable, never by editing a tool function | `mcp_tools/_registry.py` `ResultEnvelope` + `attach_result_envelope` in `register_tools` |
 | CLI | Same dict shape (JSON or human mode); `format_result` returns exit code 0 (Ok) / 1 (Err) | `cli_format.py:17-42` |
 
 ### CLI exit codes
@@ -236,9 +236,15 @@ Every registered tool publishes the same `outputSchema` (spec B2/S1): one object
 The schema is declared once: `ResultEnvelope` (`mcp_tools/_registry.py`) and the return
 annotation `Annotated[CallToolResult, ResultEnvelope]`, applied by
 `attach_result_envelope` inside `register_tools` for every tool of every profile. No tool
-signature carries the annotation by hand, so a new tool inherits the schema when it is
-added to a `_TOOLS`/`_DOCUMENTATION_TOOLS` table. `functools.wraps` shares the annotation
-dict with the wrapped function, so the decorated tools also pick it up.
+signature carries the annotation by hand, so a new tool inherits the schema from its
+`_TOOLS`/`_DOCUMENTATION_TOOLS` entry. Registration registers each tool through its own
+pass-through callable whose `__signature__` is the tool's own signature with only the
+return annotation replaced (`inspect.signature` reads `__signature__` before it follows
+`__wrapped__`). No tool function is edited: a declared tool's `__annotations__` — the same
+dict `functools.wraps` shares with the wrappers the profile modules decorate their tools
+with — stays exactly as the module wrote it, so two servers built in one process publish
+an identical `tools/list`. A callable the registry cannot read a signature for makes
+registration raise, rather than publishing the tool without an `outputSchema`.
 
 The SDK derives the published schema from that annotation and now **validates
 `structuredContent` of successful results** against it
@@ -250,8 +256,9 @@ before B2. Argument schemas, titles and annotations are unaffected (`tools/list`
 Guard tests: `tests/unit/test_output_schema.py` (shared schema on every tool, only
 `success` required, extra keys allowed, success/envelope equality through a real
 `tools/call`, error result unchanged, the two shape outliers validating, argument schema
-unchanged) and `tests/unit/test_mcp_registry.py` (one central attachment, idempotent,
-callable not replaced).
+unchanged, no declared annotation mutated, two servers publishing the same `tools/list`)
+and `tests/unit/test_mcp_registry.py` (one central attachment, no annotation mutation,
+idempotent, and a loud failure for a callable that cannot carry the schema).
 
 ## MCP resources
 

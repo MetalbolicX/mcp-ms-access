@@ -10,9 +10,9 @@ reachable on any argument path or side effect (spec S4), and only mark a tool
 open world when it reaches another server (spec S5).
 
 Registration also publishes the shared result ``outputSchema`` (spec B2/S1):
-:func:`attach_result_envelope` rewrites each tool's return annotation to
-``Annotated[CallToolResult, ResultEnvelope]``, so no tool signature carries the
-schema by hand.
+:func:`attach_result_envelope` registers each tool through a callable whose signature carries
+``Annotated[CallToolResult, ResultEnvelope]`` as its return, so no tool signature carries the
+schema by hand and no tool function is edited.
 
 Registration is also where the confirm gate asks the human (spec C1/S2): every tool
 whose annotation is not :data:`READ_ONLY` and that takes ``confirm`` is registered as
@@ -21,10 +21,13 @@ whose annotation is not :data:`READ_ONLY` and that takes ``confirm`` is register
 
 from __future__ import annotations
 
+import functools
+import inspect
 from collections.abc import Callable
 from typing import Annotated, Any, TypeAlias
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.utilities.context_injection import find_context_parameter
 from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
 
@@ -117,40 +120,69 @@ def derive_title(name: str) -> str:
     return " ".join(word.upper() if word.upper() in ACRONYMS else word.capitalize() for word in name.split("_"))
 
 
-def attach_result_envelope(fn: ToolFn) -> ToolFn:
-    """Declare *fn*'s return as ``Annotated[CallToolResult, ResultEnvelope]`` (spec S1/S3).
+def attach_result_envelope(fn: ToolFn, *, name: str | None = None) -> ToolFn:
+    """Return a callable that publishes *fn*'s arguments and the shared result schema (S1-S3).
 
-    The SDK derives a tool's ``outputSchema`` from the return annotation
-    (``mcp/server/mcpserver/utilities/func_metadata.py``: ``CallToolResult`` alone publishes
-    nothing, ``Annotated[CallToolResult, Model]`` publishes ``Model``'s schema and validates
-    non-error ``structuredContent`` against it). Rewriting the single ``return`` entry of the
-    annotation dict here is what keeps the schema in exactly one place instead of in 131
-    signatures. ``functools.wraps`` shares the annotation dict with the wrapped function, so
-    this also reaches the tool functions the analysis module decorates.
+    The SDK derives a tool's ``outputSchema`` from the signature it reads with
+    ``inspect.signature(fn, eval_str=True)``
+    (``mcp/server/mcpserver/utilities/func_metadata.py:322``): ``CallToolResult`` alone
+    publishes nothing, ``Annotated[CallToolResult, Model]`` publishes ``Model``'s schema and
+    validates non-error ``structuredContent`` against it. That is the one place the schema
+    lives, for every tool of every profile.
+
+    The registration never edits *fn*: it returns a pass-through callable whose
+    ``__signature__`` is *fn*'s own signature with only the return annotation replaced.
+    ``inspect.signature`` reads a ``__signature__`` attribute before it follows
+    ``__wrapped__``, so the SDK sees the tool's parameters plus the envelope and never
+    unwraps to the original. ``fn.__annotations__`` - the same dict ``functools.wraps``
+    shares with the wrappers the profile modules decorate their tools with - stays exactly
+    as the module wrote it (spec S2).
 
     Args:
         fn: Registered tool function.
+        name: The tool's registered name, used only to name the failure.
 
     Returns:
-        The same function, ready for ``mcp.add_tool``.
+        The callable to register.
+
+    Raises:
+        ValueError: When *fn* has no signature the schema can be attached to. Registration
+            then fails loudly instead of publishing the tool without an ``outputSchema``.
     """
-    annotations = getattr(fn, "__annotations__", None)
-    if isinstance(annotations, dict):
-        annotations["return"] = ENVELOPE_RETURN
-    return fn
+    label = name if name is not None else getattr(fn, "__name__", repr(fn))
+    try:
+        signature = inspect.signature(fn, eval_str=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cannot publish the shared outputSchema for tool {label!r}: {exc}") from exc
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return fn(*args, **kwargs)
+
+    # ``__signature__`` wins over the ``__wrapped__`` chain, so this is the signature the SDK
+    # publishes and validates against.
+    setattr(wrapper, "__signature__", signature.replace(return_annotation=ENVELOPE_RETURN))
+    # The wrapper's own hints carry only the name of an injected context parameter: the SDK
+    # finds it with ``typing.get_type_hints`` on the registered callable
+    # (``.../utilities/context_injection.py:27``) and keeps it out of the input schema with
+    # ``skip_names`` (``.../tools/base.py:89,99-105``). A fresh dict, shared with nothing.
+    context_name = find_context_parameter(fn)
+    wrapper.__annotations__ = {} if context_name is None else {context_name: Context | None}
+    return wrapper
 
 
 def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
     """Register every (name -> (fn, description, annotations)) entry with the MCPServer instance.
 
-    The envelope is attached to the tool function itself before any wrapper is built, so
-    the published ``outputSchema`` comes from that one annotation either way. A tool is
-    then registered through the confirm gate exactly when it is not :data:`READ_ONLY`
-    and its signature takes ``confirm`` (spec C1/S2); the wrapper keeps the published
-    ``inputSchema`` identical because the SDK reads the wrapped signature.
+    Each tool is registered through its own envelope callable, so the published
+    ``outputSchema`` comes from that callable's signature and the declared tool function is
+    left untouched (spec S2). A tool is then registered through the confirm gate exactly
+    when it is not :data:`READ_ONLY` and its signature takes ``confirm`` (spec C1/S2); the
+    gate's wrapper keeps the published ``inputSchema`` identical because the SDK reads the
+    signature the registry prepared.
     """
     for name, (fn, description, classification) in tools.items():
-        registered = attach_result_envelope(fn)
+        registered = attach_result_envelope(fn, name=name)
         if classification != READ_ONLY:
             registered = gate_confirm(registered, title=derive_title(name))
         mcp.add_tool(

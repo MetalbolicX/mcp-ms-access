@@ -24,10 +24,20 @@ Branch `fix/review-suggestions` from main `eff7a23`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1 | worker, test-first, one commit | |
+| T1 | S1 | parent inline, test-first, one commit | `ead85ae` |
 | T2 | S2-S3 | worker, test-first, one commit; native review (Risk: item 3, shared registration code) | |
 
 ## Log
 
 - L1 (user, verbatim): "Do the review suggestions" (the two listed: structured result shares one
   object with the text block; registration edits each tool function's annotations in place).
+- L2 T1 (parent inline): `structured_content=json.loads(payload)`; RED: the structured copy picked up
+  a later edit of the caller's dict; GREEN with 56 focused tests.
+- L3 T2 evidence (worker; parent reran the suite): `attach_result_envelope` returns a per-tool
+  pass-through callable with `__signature__` = the tool's signature with only the return annotation
+  replaced, and a fresh `__annotations__` holding only an injected context name (`functools.wraps`
+  would otherwise share the original dict); `inspect.signature` honors `__signature__` before
+  unwrapping. Raises `ValueError` when no signature can be read. `gate_confirm` re-attaches the
+  prepared signature. RED: 131 tools had their declared return annotation rewritten. Digest
+  `14c50dbd...0160e` unchanged, C1 gated set 75, C4 progress green. Unit 2810 passed, 3 skipped;
+  ruff clean; pyright 0. `tests/unit/test_mcp_registry.py` keeps its pre-existing format drift.

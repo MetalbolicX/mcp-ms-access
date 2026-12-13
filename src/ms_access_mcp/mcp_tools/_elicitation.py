@@ -8,12 +8,14 @@ boolean, and only an accepted approval is turned into ``confirm=True`` for the r
 The gate is **central**, at registration (:func:`ms_access_mcp.mcp_tools._registry.register_tools`):
 :func:`gate_confirm` returns a wrapper for every non-``READ_ONLY`` tool whose signature has
 a ``confirm`` parameter, so no tool body, ``WritePolicy`` or environment gate changes. The
-wrapper publishes the *original* function's signature - ``functools.wraps`` sets
-``__wrapped__``, and the SDK builds both the input schema and the output schema from
-``inspect.signature(fn)`` (``mcp/server/mcpserver/utilities/func_metadata.py:322``), which
-follows that chain. Its own ``__annotations__`` holds only the injected ``ctx``, which the
-SDK finds with ``typing.get_type_hints`` (``.../context_injection.py:13``) and keeps out of
-the input schema with ``skip_names`` (``.../tools/base.py:89,99-105``).
+wrapper publishes the signature the registry prepared - the original function's parameters
+plus ``Annotated[CallToolResult, ResultEnvelope]`` as the return - because the registry sets
+``__signature__`` on the callable it hands over, and ``inspect.signature`` reads that before
+it would follow ``__wrapped__`` (``mcp/server/mcpserver/utilities/func_metadata.py:322``).
+``functools.wraps`` copies that attribute together with the original's ``__dict__``. Its own
+``__annotations__`` holds only the injected ``ctx``, which the SDK finds with
+``typing.get_type_hints`` (``.../context_injection.py:27``) and keeps out of the input
+schema with ``skip_names`` (``.../tools/base.py:89,99-105``).
 
 Fail toward today's behavior (S5): no ``Context``, no declared elicitation capability, a
 non-worker thread, or any failure while sending all leave the call exactly as it was -
@@ -79,7 +81,8 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
     """Return the confirm-gated wrapper of *fn* (S1-S5), or *fn* itself when it has no ``confirm``.
 
     Args:
-        fn: A tool function whose return annotation is already the shared result envelope.
+        fn: A tool callable whose signature already carries the shared result envelope
+            (:func:`ms_access_mcp.mcp_tools._registry.attach_result_envelope` prepared it).
         title: The tool's published display title, named in the elicitation message.
 
     Returns:
@@ -90,6 +93,10 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
     # A tool that already declares an injected context (``transfer_data``) must still
     # receive it, so the wrapper forwards the one the SDK injects into itself.
     context_name = find_context_parameter(fn)
+    # The signature the registry prepared publishes the tool's arguments and the shared
+    # ``outputSchema``; ``functools.wraps`` copies it, and assigning it again keeps that
+    # contract independent of ``__dict__`` propagation.
+    prepared_signature = getattr(fn, "__signature__", None)
 
     @functools.wraps(fn)
     def wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> Any:
@@ -105,6 +112,8 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
             kwargs[context_name] = ctx
         return fn(*args, **kwargs)
 
+    if prepared_signature is not None:
+        setattr(wrapper, "__signature__", prepared_signature)
     # The SDK resolves the injected parameter with ``typing.get_type_hints`` on the
     # registered callable, so the wrapper's own hints must stay resolvable here; the
     # original function's hints resolve in its own module through ``__wrapped__``.

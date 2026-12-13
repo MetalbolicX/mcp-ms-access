@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import typing
 from typing import Any
 
 import pytest
@@ -55,6 +56,42 @@ def _declared_tools() -> dict[str, Any]:
         declared.update(module._TOOLS)
         declared.update(getattr(module, "_DOCUMENTATION_TOOLS", {}))
     return declared
+
+
+def _wrap_chain(fn: Any) -> list[Any]:
+    """Return *fn* and every function reachable through ``__wrapped__`` (no cycles)."""
+    chain: list[Any] = []
+    current = fn
+    while current is not None and current not in chain:
+        chain.append(current)
+        current = getattr(current, "__wrapped__", None)
+    return chain
+
+
+def _annotation_snapshot() -> dict[str, dict[str, Any]]:
+    """Snapshot ``__annotations__`` of every declared tool and of its wrap chain (S2)."""
+    snapshot: dict[str, dict[str, Any]] = {}
+    for name, (fn, _description, _annotations) in _declared_tools().items():
+        for level, target in enumerate(_wrap_chain(fn)):
+            snapshot[f"{name}#{level}"] = dict(getattr(target, "__annotations__", {}))
+    return snapshot
+
+
+def _declared_return_offenders() -> list[str]:
+    """Return the tools whose wrap chain no longer declares the module-declared return type.
+
+    Every tool module declares ``-> CallToolResult`` and the schema is published from a
+    registration-local callable instead, so a ``return`` hint that resolves to anything else
+    (the envelope annotation included) is a mutation of a declared function (S2).
+    """
+    return [
+        name
+        for name, (fn, _description, _annotations) in _declared_tools().items()
+        if not all(
+            typing.get_type_hints(target, include_extras=True).get("return") is CallToolResult
+            for target in _wrap_chain(fn)
+        )
+    ]
 
 
 async def _call(tool_name: str, arguments: dict[str, Any]) -> Any:
@@ -205,6 +242,42 @@ class TestSuccessfulResultsAreValidated:
         result = CallToolResult(content=[], structured_content={"failed": True}, is_error=True)
 
         assert self._metadata().convert_result(result) is result
+
+
+class TestAnnotationsNotMutated:
+    """S2: registration never rewrites a tool function's annotations."""
+
+    def test_building_a_server_leaves_every_declared_annotations_dict_untouched(self):
+        before = _annotation_snapshot()
+
+        asyncio.run(build_server("full").list_tools())
+
+        assert _annotation_snapshot() == before
+        # Order-independent: the snapshot itself is still what the modules wrote, even
+        # when an earlier test already built a server in this process.
+        assert _declared_return_offenders() == []
+
+    def test_two_servers_in_one_process_publish_an_identical_tools_list(self):
+        first = _published_tools()
+        second = _published_tools()
+
+        assert set(first) == set(second)
+        for name, tool in first.items():
+            other = second[name]
+            assert (
+                other.title,
+                other.description,
+                other.input_schema,
+                other.output_schema,
+                other.annotations,
+            ) == (
+                tool.title,
+                tool.description,
+                tool.input_schema,
+                tool.output_schema,
+                tool.annotations,
+            ), name
+        assert _declared_return_offenders() == []
 
 
 class TestInputSchemaPreserved:
