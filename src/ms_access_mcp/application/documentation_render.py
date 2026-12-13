@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -98,8 +99,19 @@ def render_document(
     kind: ReportKind = "database",
     interpretations: list[dict[str, str]] | None = None,
     language: str = "en",
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> ReportDoc:
-    """Render evidence without I/O; report bytes are stable for the same inputs."""
+    """Render evidence without I/O; report bytes are stable for the same inputs.
+
+    Args:
+        evidence: The validated evidence document to render.
+        kind: ``"database"`` renders every section, ``"er"`` the schema subset.
+        interpretations: Optional analyst notes bound to existing evidence refs.
+        language: Only English is currently qualified.
+        on_progress: Optional ``(progress, total, message)`` sink called once per output
+            section, 1-based with ``total`` = the number of sections (spec S5). ``None``
+            renders exactly as before; progress never changes the emitted bytes.
+    """
     if language != "en":
         raise ValueError(f"Unsupported language: {language}; only English is currently qualified")
     if kind not in ("database", "er"):
@@ -115,16 +127,36 @@ def render_document(
         if item["evidence_ref"] not in known_refs:
             raise ValueError(f"Unknown evidence reference: {item['evidence_ref']}")
 
-    sections = ["# Access database documentation", _overview(evidence, include_queries=kind == "database")]
-    sections.extend((_dictionary(evidence), _keys(evidence), _relationships(evidence)))
-    sections.append(_diagram(evidence))
+    # The whole section plan is fixed before the first section renders, so progress can
+    # report a total (spec S5). Each entry is a label naming the section and the builder
+    # that produces it; the builders run in this exact order, so the Markdown is unchanged.
     app_logic = _app_logic(evidence)
+    builders: list[tuple[str, Callable[[], str]]] = [
+        ("document title", lambda: "# Access database documentation"),
+        ("overview", lambda: _overview(evidence, include_queries=kind == "database")),
+        ("data dictionary", lambda: _dictionary(evidence)),
+        ("keys and indexes", lambda: _keys(evidence)),
+        ("relationships", lambda: _relationships(evidence)),
+        ("ER diagram", lambda: _diagram(evidence)),
+    ]
     if app_logic:
-        sections.append(app_logic)
+        builders.append(("app logic", lambda: app_logic))
     if kind == "database":
-        sections.extend((_queries(evidence), _coverage(evidence)))
+        builders.extend(
+            (
+                ("saved queries", lambda: _queries(evidence)),
+                ("coverage", lambda: _coverage(evidence)),
+            )
+        )
     if interpretations:
-        sections.append(_interpretations(interpretations))
+        builders.append(("interpretations", lambda: _interpretations(interpretations)))
+
+    sections: list[str] = []
+    section_total = len(builders)
+    for index, (label, build) in enumerate(builders, start=1):
+        sections.append(build())
+        if on_progress is not None:
+            on_progress(index, section_total, f"Rendered the {label} section ({index}/{section_total})")
     markdown = "\n\n".join(section.rstrip() for section in sections) + "\n"
     ensure_markdown_within_limit(markdown)
     coverage = _coverage_summary(evidence)

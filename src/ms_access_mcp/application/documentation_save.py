@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,8 +54,24 @@ class DocumentationSaveService:
         confirm: bool = False,
         overwrite: bool = False,
         expected_fingerprint: str | None = None,
+        on_progress: Callable[[int, int, str], None] | None = None,
     ) -> SaveResult:
-        """Atomically save a report after authorization and destination checks."""
+        """Atomically save a report after authorization and destination checks.
+
+        Args:
+            report_markdown: The rendered report body to write.
+            output_path: The destination path, which must pass the allowed-dir policy.
+            confirm: Must be True: a save always needs explicit per-call approval.
+            overwrite: Must be True to replace an existing destination.
+            expected_fingerprint: The destination SHA-256 the caller approved.
+            on_progress: Optional ``(progress, total, message)`` sink. The save runs in
+                the server process as a short, fixed sequence -- validate the destination,
+                then write it atomically -- so it reports one notification per stage,
+                1-based with ``total`` = 2 (spec S5). ``None`` saves exactly as before.
+
+        Returns:
+            The saved destination's path, byte count and SHA-256.
+        """
         # Reject oversized Markdown before any authorization or destination work, so a
         # rejected input can never create a destination, temporary file, or parent.
         ensure_markdown_within_limit(report_markdown)
@@ -81,6 +98,9 @@ class DocumentationSaveService:
                 raise AccessMcpError("Documentation overwrite fingerprint is stale or does not match destination.")
         elif overwrite and expected_fingerprint is not None:
             raise AccessMcpError("Documentation overwrite fingerprint supplied for a destination that does not exist.")
+
+        if on_progress is not None:
+            on_progress(1, 2, "Validated the documentation destination (1/2)")
 
         data = report_markdown.encode("utf-8")
         temporary_path: str | None = None
@@ -117,6 +137,9 @@ class DocumentationSaveService:
                     # Preserve the original save failure; a best-effort cleanup
                     # cannot safely replace the primary error.
                     pass
+
+        if on_progress is not None:
+            on_progress(2, 2, "Wrote the documentation report atomically (2/2)")
 
         return SaveResult(
             output_path=str(destination),

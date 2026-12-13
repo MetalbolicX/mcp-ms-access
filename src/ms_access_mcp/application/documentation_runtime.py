@@ -233,8 +233,26 @@ class DocumentationRuntime:
         include_query_sql: bool = False,
         include_app_logic: bool = False,
         include_app_logic_source: bool = False,
+        on_progress: Callable[[int, int, str], None] | None = None,
     ) -> EvidenceDoc:
-        """Run one whole inspection in an owned child, or raise a safe ``AccessMcpError``."""
+        """Run one whole inspection in an owned child, or raise a safe ``AccessMcpError``.
+
+        Args:
+            db_path: The source database path the child opens read-only.
+            backend: The inspection backend name carried by the request.
+            allowed_dirs: The allowed-directory policy the child enforces.
+            tables: Optional table scope; ``None`` means every table.
+            queries: Optional saved-query scope; ``None`` means every query.
+            include_query_sql: Opt in to readable saved-query SQL facts.
+            include_app_logic: Opt in to the Tier 1/Tier 2 app-logic catalogue.
+            include_app_logic_source: Opt in to raw (untrusted) catalogue source text.
+            on_progress: Optional ``(progress, total, message)`` sink, 1-based with
+                ``total`` = 3 (spec S5). The per-object extraction loop runs inside the
+                child process, so this reports only the stages the *server* process
+                observes itself: the Access baseline snapshot, the supervised worker
+                run and its reap, and the evidence decode. No IPC is added for progress.
+                ``None`` inspects exactly as before.
+        """
         if include_app_logic_source and not include_app_logic:
             msg = (
                 "Documentation inspection requires include_app_logic=True when "
@@ -263,6 +281,8 @@ class DocumentationRuntime:
         # Snapshot already-running Access processes *before* the child exists, so a
         # caller-owned session can never be announced as this child's own and killed.
         self._access_baseline = self._capture_access_baseline()
+        if on_progress is not None:
+            on_progress(1, 3, "Captured the MSACCESS.EXE baseline (1/3)")
         started = time.monotonic()
         process = self._launcher()
         stdout_reader = _BoundedPipeReader(process.stdout, output_limit)
@@ -295,6 +315,8 @@ class DocumentationRuntime:
                 or request_writer.is_alive()
             ):
                 raise AccessMcpError(self._cleanup_failure_message(grace))
+            if on_progress is not None:
+                on_progress(2, 3, "Ran and reaped the owned documentation worker (2/3)")
             if stdout_reader.oversized:
                 msg = (
                     f"Documentation inspection worker response exceeded the allowed "
@@ -309,7 +331,10 @@ class DocumentationRuntime:
                     "cleanup grace and no evidence was produced"
                 )
                 raise AccessMcpError(msg)
-            return self._decode_evidence(process.returncode, bytes(stdout_reader.data))
+            document = self._decode_evidence(process.returncode, bytes(stdout_reader.data))
+            if on_progress is not None:
+                on_progress(3, 3, "Decoded the documentation evidence (3/3)")
+            return document
         finally:
             # A stream whose reader/writer thread is still blocked inside a pipe call is
             # never closed here: see ``_close_streams`` for why that close would hang.
@@ -540,6 +565,7 @@ def run_documentation_inspection(
     include_query_sql: bool = False,
     include_app_logic: bool = False,
     include_app_logic_source: bool = False,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> EvidenceDoc:
     """Run one inspection through the default supervised runtime facade."""
     return DocumentationRuntime().inspect(
@@ -551,4 +577,5 @@ def run_documentation_inspection(
         include_query_sql=include_query_sql,
         include_app_logic=include_app_logic,
         include_app_logic_source=include_app_logic_source,
+        on_progress=on_progress,
     )

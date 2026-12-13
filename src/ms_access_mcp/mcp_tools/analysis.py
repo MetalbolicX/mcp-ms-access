@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
 
 from ..application.analysis import QueryAnalyzerService
@@ -19,6 +19,7 @@ from ..application.documentation_render import ReportDoc, render_document
 from ..application.documentation_runtime import run_documentation_inspection
 from ..application.documentation_save import DocumentationSaveService, DocumentationWritePolicy
 from ..safety import allowed_dirs_from_env
+from ._progress import progress_callback
 from ._registry import ADDITIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
@@ -175,6 +176,7 @@ def documentation_inspect(
     include_query_sql: bool = False,
     include_app_logic: bool = False,
     include_app_logic_source: bool = False,
+    ctx: Context | None = None,
 ) -> CallToolResult:
     """Inspect Access metadata into versioned documentation evidence.
 
@@ -190,6 +192,15 @@ def documentation_inspect(
     ``include_app_logic_source`` defaults to ``False``; set it to ``True`` (together with
     ``include_app_logic``) to embed the raw, untrusted Tier 2 source text. Only the
     catalogue hash and byte size are emitted by default.
+
+    ``ctx`` is injected by the SDK and never part of the argument schema. It carries the
+    request context used by the progress notifications described below.
+
+    Progress (spec S5): one ``notifications/progress`` per stage this server process
+    observes -- baseline snapshot, supervised worker run, evidence decode -- 1-based with
+    total = 3. The per-object extraction loop runs inside the owned child process, so it is
+    deliberately not reported per object: that would need new inter-process plumbing.
+    Nothing is sent when the caller requested no progress.
     """
     del connection_ref  # Credentials are resolved by the existing path/session policy.
     try:
@@ -207,6 +218,7 @@ def documentation_inspect(
             include_query_sql=include_query_sql,
             include_app_logic=include_app_logic,
             include_app_logic_source=include_app_logic_source,
+            on_progress=progress_callback(ctx),
         )
         data = evidence.to_dict()
         data["status"] = evidence.status
@@ -223,11 +235,24 @@ def documentation_render(
     kind: Literal["database", "er"] = "database",
     language: str = "en",
     interpretations: list[dict[str, str]] | None = None,
+    ctx: Context | None = None,
 ) -> CallToolResult:
-    """Render documentation evidence deterministically without database I/O."""
+    """Render documentation evidence deterministically without database I/O.
+
+    ``ctx`` is injected by the SDK and never part of the argument schema. It carries the
+    request context used by the progress notifications described below.
+
+    Progress (spec S5): one ``notifications/progress`` per output section, 1-based with
+    total = the number of sections the report is built from, and a message naming the
+    section. Nothing is sent when the caller requested no progress.
+    """
     try:
         rendered = render_document(
-            EvidenceDoc.from_dict(evidence), kind=kind, language=language, interpretations=interpretations
+            EvidenceDoc.from_dict(evidence),
+            kind=kind,
+            language=language,
+            interpretations=interpretations,
+            on_progress=progress_callback(ctx),
         )
         return to_mcp_result({"success": True, "data": rendered.to_dict()})
     except Exception as exc:
@@ -240,8 +265,17 @@ def documentation_save(
     confirm: bool,
     overwrite: bool = False,
     expected_fingerprint: str | None = None,
+    ctx: Context | None = None,
 ) -> CallToolResult:
-    """Save a rendered report under separate operator and per-call authorization."""
+    """Save a rendered report under separate operator and per-call authorization.
+
+    ``ctx`` is injected by the SDK and never part of the argument schema. It carries the
+    request context used by the progress notifications described below.
+
+    Progress (spec S5): one ``notifications/progress`` per save stage (destination
+    validation, atomic write), 1-based with total = 2. Nothing is sent when the caller
+    requested no progress.
+    """
     import os
 
     allowed = os.environ.get("ACCESS_MCP_ALLOW_DOC_WRITE", "").casefold() in {"1", "true"}
@@ -257,6 +291,7 @@ def documentation_save(
             confirm=confirm,
             overwrite=overwrite,
             expected_fingerprint=expected_fingerprint,
+            on_progress=progress_callback(ctx),
         )
         return to_mcp_result({"success": True, "data": result.__dict__})
     except Exception as exc:
