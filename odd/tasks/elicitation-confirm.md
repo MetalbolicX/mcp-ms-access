@@ -45,7 +45,7 @@ C1; `odd/tasks/output-schema.md` L1).
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2) | `37cc117`, review-6ba9122483ad4817 approved |
-| T2 | S8-S10 | worker, test-first, one commit; native review (Risk: item 2) | |
+| T2 | S8-S10 | worker, test-first, one commit; native review (Risk: item 2) | `3e2b6b8`, review-524443e13bff147a approved |
 
 Risk: item 2 (changes how a safety gate is satisfied).
 
@@ -94,3 +94,5 @@ Risk: item 2 (changes how a safety gate is satisfied).
   timeout the call returns the confirm error in under 5 s and a second approved call on the same
   client runs. `path` screened like other values. One WARNING per send failure/timeout with title and
   kind only. Unit 2804 passed, 3 skipped; ruff clean; pyright 0.
+- L7 Native review of T2 `3e2b6b8` (risk lens, escalated item 2): review-524443e13bff147a approved
+  and acknowledged, no findings. Merged to main and pushed per L5.
