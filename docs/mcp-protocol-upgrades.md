@@ -143,7 +143,7 @@ a tool call and resume it after the client supplies input. The SDK exposes
 migration upload wizard, and the documentation pipeline when a required field is
 missing.
 
-### C4. Progress notifications — **Applied** (`transfer_data` only)
+### C4. Progress notifications — **Applied** (eight long-running tools)
 Done for `transfer_data` in `mcp_tools/migration.py` through one shared helper,
 `mcp_tools/_progress.py`; see "MCP progress notifications" in `docs/02-contracts.md`.
 
@@ -165,12 +165,13 @@ tasks API (see E1) until the tasks extension ships. What was applied:
   `Context` parameter is injected and excluded from `inputSchema`; `tools/list` is
   byte-identical).
 
-Not done — listed as candidates, same pattern, per-operation loops already exist:
-`export_data` (`mcp_tools/core.py`, per-sheet/per-row export), the documentation
-pipeline (`documentation_inspect` / `documentation_render` / `documentation_save`),
-`maintenance_backup` (`mcp_tools/maintenance.py`) and
-`maintenance_salvage_database` (per-table salvage loop in
-`application/maintenance.py`).
+Extended (`odd/tasks/more-progress.md`) with the same helper to `export_data`,
+`maintenance_backup`, `maintenance_salvage_database`, `documentation_render`,
+`documentation_save` and `documentation_inspect`; units and limits per tool are in
+`docs/02-contracts.md`. Limits: `documentation_inspect` reports only the stages the
+server process sees (its per-object loop runs in the child worker; no IPC was added),
+and salvage reports each table after the DAO copy returns its report. An unknown
+`total` (export with no adapter row count) is sent without `total`.
 
 ### C5. `list_changed` notifications
 `ctx.notify_tools_changed()` / `notify_prompts_changed()` — the server builds

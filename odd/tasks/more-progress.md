@@ -39,10 +39,10 @@ other long-running tools. Branch `feat/more-progress` from main `02825de`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S4, S6 | worker A (export, backup, salvage), test-first, one commit | |
-| T2 | S1, S5, S6 | worker B (documentation pipeline), test-first, one commit | |
-| T3 | S7 | parent, docs, one commit | |
-| T4 | S8 | parent inline, test-first, one commit | |
+| T1 | S1-S4, S6 | worker A (export, backup, salvage), test-first, one commit | `93b1220` |
+| T2 | S1, S5, S6 | worker B (documentation pipeline), test-first, one commit | `f9797d7` |
+| T3 | S7 | parent, docs, one commit | this commit |
+| T4 | S8 | parent inline, test-first, one commit | `008c877` |
 
 Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unchanged.
 
@@ -56,3 +56,18 @@ Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unch
   documentation per-table inspect loop `documentation_inspect.py:803`, render loops
   `documentation_render.py:160,186,214,508`; documentation child worker
   `documentation_worker.py:288-293` via `documentation_runtime.py:230-248`.
+- L3 T2 (worker B): render reports per section (plan built first, same Markdown bytes; it now
+  evaluates the app-logic section before the others, so error order on malformed evidence could
+  differ); save reports 2 stages; inspect reports 3 server-side stages, its per-object loop runs in
+  the child worker (`documentation_worker.py:302` -> `documentation_inspect.py:803`), no IPC added.
+- L4 T1 (worker A, resumed once with `application/database.py` added to its surfaces for the
+  `DatabaseUseCases.export_data` hop): CSV every 1000 rows plus final, JSON/xlsx once; backup bytes
+  (~20 steps) then prunes on one monotonic scale; salvage per table after the DAO copy returns
+  (post-hoc, not live). `_progress.progress_callback` types `total` as a required int, so
+  `core._progress_sink` routes an unknown total to `report_progress` (`_progress.py` unchanged).
+  First round's RED was observed in memory against HEAD sources, not as a pytest run; the export
+  tool tests in the second round had an observed pytest RED.
+- L5 (user: "Fix it in this feature"): T4 `008c877`. The same raw-`Path` defect was also in
+  `discard_dev_copy` (`application/maintenance.py:430`); fixed with its own test. RED for both:
+  `TypeError: Object of type WindowsPath is not JSON serializable` (observed against the old file).
+  Worker A's `_serializable_results` test shim removed.

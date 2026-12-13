@@ -313,12 +313,19 @@ client as a `-32603` protocol error whose message is that text — the same mess
 
 ## MCP progress notifications
 
-Exactly one tool reports progress: `transfer_data` (`mcp_tools/migration.py`). Every
-other tool reports none — no `Context` parameter, no `notifications/progress`.
+Eight long-running tools report progress (C4 and `odd/tasks/more-progress.md`). Every
+other tool reports none — no `Context` parameter, no `notifications/progress`. Numbering is
+1-based and monotonic; `total` is sent when it is known before the work starts.
 
 | Tool | Reported | Granularity |
 |---|---|---|
 | `transfer_data` | yes (C4/S2) | one notification per transferred table, 1-based, `total` = number of tables, message naming the table (e.g. `Transferred Order Details (3/3)`) |
+| `export_data` | yes | rows written: CSV every 1000 rows plus the final count, JSON and xlsx once at the end; `total` = row count when the adapter reports one, otherwise omitted; message `Exported <n> rows`; a 0-row export sends nothing |
+| `maintenance_backup` | yes | bytes hashed over the copied file (about 20 steps plus the final), `total` = file size; then one per pruned backup on the same scale (`total` = size + pruned count); messages `Backed up <n> of <size> bytes`, `Pruned backup <name> (<i>/<n>)` |
+| `maintenance_salvage_database` | yes | one per table as its report comes back from the DAO copy (not live within a table), `total` = number of tables, message `Salvaged table <name> (<i>/<n>)` |
+| `documentation_render` | yes | one per output section (8 to 11 depending on options), message `Rendered the <section> section (<i>/<n>)` |
+| `documentation_save` | yes | two stages: destination validated, report written atomically (`total` = 2) |
+| `documentation_inspect` | yes | three stages the server process observes (`total` = 3): Access baseline captured, owned worker ran and was reaped, evidence decoded. The per-object loop runs in the child worker process and reports nothing; no inter-process channel exists for progress |
 | all others | no | — |
 
 A caller asks for progress by sending `params._meta.progressToken` on the
