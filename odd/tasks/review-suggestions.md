@@ -25,7 +25,7 @@ Branch `fix/review-suggestions` from main `eff7a23`.
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S1 | parent inline, test-first, one commit | `ead85ae` |
-| T2 | S2-S3 | worker, test-first, one commit; native review (Risk: item 3, shared registration code) | |
+| T2 | S2-S3 | worker, test-first, one commit; native review (Risk: item 3, shared registration code) | `ad2fbb3`; T1+T2 reviewed together: review-61c0403a539e45c3 approved |
 
 ## Log
 
@@ -41,3 +41,5 @@ Branch `fix/review-suggestions` from main `eff7a23`.
   prepared signature. RED: 131 tools had their declared return annotation rewritten. Digest
   `14c50dbd...0160e` unchanged, C1 gated set 75, C4 progress green. Unit 2810 passed, 3 skipped;
   ruff clean; pyright 0. `tests/unit/test_mcp_registry.py` keeps its pre-existing format drift.
+- L4 Native review of `ed2c8ef..ad2fbb3` (T1 and T2 together, risk lens, escalated item 3):
+  review-61c0403a539e45c3 approved and acknowledged, no findings.
