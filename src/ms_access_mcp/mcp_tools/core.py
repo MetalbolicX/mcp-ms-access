@@ -59,7 +59,9 @@ def to_mcp_result(result: dict[str, Any]) -> CallToolResult:
     payload = json.dumps(result)
     return CallToolResult(
         content=[TextContent(type="text", text=payload)],
-        structured_content=result,
+        # Parsed from the serialized text, not the caller's dict: an independent copy that
+        # always equals the text block, even if the caller mutates its dict afterwards.
+        structured_content=json.loads(payload),
         is_error=not result.get("success", True),
     )
 

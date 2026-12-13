@@ -44,3 +44,16 @@ def test_error_envelope_carries_structured_content():
     assert result.is_error is True
     assert result.structured_content == envelope
     assert result.structured_content == json.loads(_text(result))
+
+
+def test_structured_content_is_independent_of_the_caller_dict():
+    """Mutating the caller's envelope afterwards changes neither representation (review-suggestions S1)."""
+    envelope = {"success": True, "data": [{"id": 1, "name": "Ana"}], "rowcount": 1}
+
+    result = to_mcp_result(envelope)
+    envelope["data"][0]["name"] = "changed"
+    envelope["rowcount"] = 99
+    envelope["extra"] = "added later"
+
+    assert result.structured_content == {"success": True, "data": [{"id": 1, "name": "Ana"}], "rowcount": 1}
+    assert result.structured_content == json.loads(_text(result))
