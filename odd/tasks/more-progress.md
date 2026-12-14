@@ -39,10 +39,10 @@ other long-running tools. Branch `feat/more-progress` from main `02825de`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S4, S6 | worker A (export, backup, salvage), test-first, one commit | `93b1220` |
-| T2 | S1, S5, S6 | worker B (documentation pipeline), test-first, one commit | `f9797d7` |
+| T1 | S1-S4, S6 | worker A (export, backup, salvage), test-first, one commit | `93b1220`, review-36ff2eb287ffb00b approved |
+| T2 | S1, S5, S6 | worker B (documentation pipeline), test-first, one commit | `f9797d7`, review-ad1466294647e98b approved |
 | T3 | S7 | parent, docs, one commit | this commit |
-| T4 | S8 | parent inline, test-first, one commit | `008c877` |
+| T4 | S8 | parent inline, test-first, one commit | `008c877`, review not due (medium, under budget) |
 
 Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unchanged.
 
@@ -75,3 +75,7 @@ Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unch
   `run_documentation_inspection` with fakes that pin its exact keyword arguments; T2 added
   `on_progress`, so the fakes raised inside the tool. Fakes updated to accept it, and the first
   pins `on_progress=None` for a direct call (no MCP context). Worker B had not run that module.
+- L7 After the fake fix `0c05609`: unit 2868 passed, 3 skipped; ruff clean; pyright 0 (parent run).
+  Native reviews per code commit (risk lens; the first attempt was interrupted with no lineage):
+  `f9797d7` review-ad1466294647e98b approved, `93b1220` review-36ff2eb287ffb00b approved, both
+  escalated item 4 and without findings; `008c877` assessed not due (medium, under budget).
