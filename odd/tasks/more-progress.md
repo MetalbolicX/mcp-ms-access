@@ -71,3 +71,7 @@ Risk: item 4 (worker thread to event loop, reused helper); the C4 helper is unch
   `discard_dev_copy` (`application/maintenance.py:430`); fixed with its own test. RED for both:
   `TypeError: Object of type WindowsPath is not JSON serializable` (observed against the old file).
   Worker A's `_serializable_results` test shim removed.
+- L6 Parent full suite over both parts: 2 failed, 2866 passed. `tests/unit/test_odbc_inspection_port.py` replaces
+  `run_documentation_inspection` with fakes that pin its exact keyword arguments; T2 added
+  `on_progress`, so the fakes raised inside the tool. Fakes updated to accept it, and the first
+  pins `on_progress=None` for a direct call (no MCP context). Worker B had not run that module.
