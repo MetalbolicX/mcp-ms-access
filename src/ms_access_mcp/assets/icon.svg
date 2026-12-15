@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>ms-access-mcp</title>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#0E5A66"/>
+  <path d="M26 36v54c0 10 17 17 38 17s38-7 38-17V36z" fill="#E8F4F2"/>
+  <ellipse cx="64" cy="36" rx="38" ry="14" fill="#FFFFFF" stroke="#0E5A66" stroke-width="3"/>
+  <rect x="38" y="56" width="52" height="34" rx="4" fill="none" stroke="#0E5A66" stroke-width="4"/>
+  <rect x="38" y="56" width="52" height="11" rx="4" fill="#0E5A66"/>
+  <rect x="38" y="62" width="52" height="5" fill="#0E5A66"/>
+  <rect x="38" y="76" width="52" height="3.5" fill="#0E5A66"/>
+  <rect x="55" y="56" width="3.5" height="34" fill="#0E5A66"/>
+  <rect x="71" y="56" width="3.5" height="34" fill="#0E5A66"/>
+  <circle cx="98" cy="98" r="22" fill="#F2A93B" stroke="#0E5A66" stroke-width="4"/>
+  <circle cx="89" cy="98" r="8" fill="none" stroke="#0E5A66" stroke-width="5"/>
+  <path d="M97 98h16M108 98v8" fill="none" stroke="#0E5A66" stroke-width="5" stroke-linecap="round"/>
+</svg>
