@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.prompts import Prompt
 from mcp.server.mcpserver.prompts.base import PromptArgument
 
+from ..icons import load_icons
 from ._registry import derive_title
 
 PromptFn = Callable[..., str]
@@ -104,6 +105,7 @@ _PROMPTS: dict[str, tuple[str, PromptFn, list[PromptArgument]]] = {
 
 def register_prompts(mcp: MCPServer) -> None:
     """Register all workflow prompts, independent of the selected tool profile."""
+    icons = load_icons()
     for name, (description, fn, arguments) in _PROMPTS.items():
         mcp.add_prompt(
             Prompt(
@@ -112,6 +114,7 @@ def register_prompts(mcp: MCPServer) -> None:
                 description=description,
                 fn=fn,
                 arguments=arguments,
+                icons=icons,
                 context_kwarg=None,
             )
         )

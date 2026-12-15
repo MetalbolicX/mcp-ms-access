@@ -1,6 +1,6 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A4, B1, B2, C1, C4 (for `transfer_data`),
+Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C4 (for `transfer_data`),
 D1 and the F1/F2 compatibility check (marked **Applied** below); everything else is
 still a candidate.
 
@@ -15,10 +15,10 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Negotiated protocol | `2025-11-25` | stdio `initialize` handshake |
 | Modern protocol | `2026-07-28` supported by the SDK (`server/discover`), not yet negotiated by our clients | `mcp_types.version` |
 | Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
-| Tool metadata | `annotations` and `title` on every tool (A2, A4); no `icons`; one shared `output_schema` (B2) | `mcp_tools/_registry.py` |
-| Prompts | 5, registered via `mcp.add_prompt(Prompt(...))` | `mcp_tools/prompts.py:166` |
+| Tool metadata | `annotations` and `title` on every tool (A2, A4); no tool `icons`; one shared `output_schema` (B2) | `mcp_tools/_registry.py` |
+| Prompts | 5, registered via `mcp.add_prompt(Prompt(...))`; all share the three icons (A3) | `mcp_tools/prompts.py` |
 | Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1); no static resources | `mcp_tools/resources.py`, `server.py` `build_server` |
-| Server metadata | `serverInfo.version` from package metadata and an `instructions` text (A1) | `server.py` `build_server` |
+| Server metadata | `serverInfo.version` from package metadata, an `instructions` text (A1) and `serverInfo.icons` (A3) | `server.py` `build_server`, `icons.py` |
 | Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper; no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
@@ -53,7 +53,13 @@ from the existing registry instead of hand-maintained.
 Value: clients can auto-approve read-only introspection calls and hold destructive
 DDL/VBA/macro tools for explicit approval.
 
-### A3. Icons
+### A3. Icons — **Applied**
+Done in `src/ms_access_mcp/icons.py`: the SVG plus the 48 px and 128 px PNG fallbacks
+are loaded from the packaged assets at runtime and passed as base64 `data:` URIs to
+`MCPServer(icons=...)` in `build_server` and to every `Prompt(icons=...)` in
+`mcp_tools/prompts.py`; see "MCP icons" in `docs/02-contracts.md`. Tools carry no
+icons, so `tools/list` is unchanged.
+
 `2025-11-25` added icon metadata for tools, resources, resource templates and
 prompts. `add_tool(icons=[Icon(src=..., mime_type=..., sizes=...)])`, `Prompt(icons=...)`,
 `MCPServer(icons=...)`.

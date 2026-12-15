@@ -12,6 +12,7 @@ from mcp.server.mcpserver import MCPServer
 
 from .application.database import DatabaseUseCases
 from .backends.dispatcher import ComDispatcher
+from .icons import load_icons
 from .mcp_tools._session_registry import close_all_sessions
 from .mcp_tools.prompts import register_prompts
 from .profiles import load_profile, resolve_profile
@@ -117,6 +118,7 @@ def build_server(profile: str = "core") -> MCPServer:
         "ms-access",
         version=distribution_version(_PACKAGE_NAME),
         instructions=INSTRUCTIONS,
+        icons=load_icons(),
         lifespan=lifespan,
     )
     register_prompts(mcp)

@@ -224,6 +224,38 @@ for every tool in the `full` profile).
 `server.py`: what the server is for, the `confirm` gate, the allowed folders,
 sessions and profiles (`tests/unit/test_server_metadata.py`).
 
+### MCP icons
+
+The server and all 5 prompts publish the same three icons in this order (`icons.py`
+`load_icons()`):
+
+| Order | Packaged file | `src` data URI | `mimeType` | `sizes` |
+|---|---|---|---|---|
+| 1 | `icon.svg` | `data:image/svg+xml;base64,...` | `image/svg+xml` | `["any"]` |
+| 2 | `icon-48.png` | `data:image/png;base64,...` | `image/png` | `["48x48"]` |
+| 3 | `icon-128.png` | `data:image/png;base64,...` | `image/png` | `["128x128"]` |
+
+The SVG is the scalable primary icon; the two PNGs are the fixed-size fallback. The
+assets live in `src/ms_access_mcp/assets/` and are read at runtime with
+`importlib.resources.files("ms_access_mcp") / "assets"` and encoded as base64 data
+URIs by `icons.py`; no base64 is pasted into source. Hatchling packages
+`src/ms_access_mcp`, so the three files ship in the wheel and loading works from an
+installed package, not only the source tree (`odd/tasks/icons.md` S1, S4).
+
+`build_server` passes `icons=load_icons()` to `MCPServer`, so `initialize` reports
+them on `serverInfo.icons`; `register_prompts` passes the same list to every
+`Prompt(icons=...)`, so `prompts/list` reports them on every prompt. Tools carry no
+icons, so the `full`-profile `tools/list` digest
+`14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e` is unchanged
+(S2).
+
+Safety (`tests/unit/test_icons.py`, S3): the packaged SVG parses as well-formed XML
+and has no `<script`, no `on*=` event attribute, no `href`/`xlink:href`, no
+`<foreignObject` and no external URL; each PNG starts with the PNG signature and its
+`IHDR` width/height match its declared size. The same tests drive a real in-memory
+legacy client to compare `initialize` `serverInfo.icons` and every `prompts/list`
+entry against the packaged file bytes and to assert tools publish no icons.
+
 ### MCP output schema
 
 Every registered tool publishes the same `outputSchema` (spec B2/S1): one object with

@@ -38,3 +38,10 @@ Risk: none of items 1-6 expected (additive metadata; contract digest pinned).
   cylinder with a table grid and an amber key badge on a teal tile, no Microsoft Access logo or red),
   rendered PNGs with `resvg` in a throwaway `uvx` env (not a project dependency), iterated once for
   legibility at 48 px; user: "Go ahead". Files committed with the plan.
+- L2 Evidence (worker + parent): `icons.py` loads the assets with `importlib.resources`, builds the
+  data URIs once (cached), returns a fresh list per call; wired into `MCPServer(icons=...)` and every
+  `Prompt(icons=...)`. RED 4 failed (`server_info.icons is None`, `prompt.icons is None`), GREEN 9
+  new tests. Wheel built outside the repo contains `ms_access_mcp/assets/icon.svg`, `icon-48.png`,
+  `icon-128.png`. Parent full suite: first run invalid (632 setup errors: pytest's temp folders
+  inside the session temp dir were emptied by something outside the run mid-way); rerun with its own
+  `--basetemp`: 2877 passed, 3 skipped, basetemp intact; ruff clean; pyright 0.
