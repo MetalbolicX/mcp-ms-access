@@ -27,7 +27,7 @@ Publish an original icon on the server and the 5 prompts. Branch `feat/icons` fr
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S1-S5 | worker, test-first, one commit | |
+| T1 | S1-S5 | worker, test-first, one commit | `687cf20`, review not due (medium, under budget) |
 
 Risk: none of items 1-6 expected (additive metadata; contract digest pinned).
 
@@ -45,3 +45,4 @@ Risk: none of items 1-6 expected (additive metadata; contract digest pinned).
   `icon-128.png`. Parent full suite: first run invalid (632 setup errors: pytest's temp folders
   inside the session temp dir were emptied by something outside the run mid-way); rerun with its own
   `--basetemp`: 2877 passed, 3 skipped, basetemp intact; ruff clean; pyright 0.
+- L3 Native assess of `8c56bba..687cf20`: medium, not due (under budget); no high-risk item. Risk: none.
