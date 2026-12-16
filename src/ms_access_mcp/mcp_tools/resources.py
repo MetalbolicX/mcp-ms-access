@@ -27,6 +27,12 @@ from mcp.server.mcpserver.resources.templates import ResourceSecurity
 
 from . import core
 from ._registry import derive_title
+from ._subscriptions import (
+    QUERIES_URI_TEMPLATE,
+    TABLE_URI_TEMPLATE,
+    TABLES_URI_TEMPLATE,
+    register_subscriptions,
+)
 
 __all__ = ["register_resources"]
 
@@ -84,7 +90,7 @@ def register_resources(mcp: MCPServer) -> None:
         mcp: MCPServer instance.
     """
     mcp.resource(
-        "access://db/{path}/tables",
+        TABLES_URI_TEMPLATE,
         name=_TABLES_NAME,
         title=derive_title(_TABLES_NAME),
         description=(
@@ -96,7 +102,7 @@ def register_resources(mcp: MCPServer) -> None:
         security=_TEMPLATE_PARAMETERS,
     )(_tables)
     mcp.resource(
-        "access://db/{path}/tables/{table}",
+        TABLE_URI_TEMPLATE,
         name=_SCHEMA_NAME,
         title=derive_title(_SCHEMA_NAME),
         description=(
@@ -108,7 +114,7 @@ def register_resources(mcp: MCPServer) -> None:
         security=_TEMPLATE_PARAMETERS,
     )(_table_schema)
     mcp.resource(
-        "access://db/{path}/queries",
+        QUERIES_URI_TEMPLATE,
         name=_QUERIES_NAME,
         title=derive_title(_QUERIES_NAME),
         description=(
@@ -119,3 +125,4 @@ def register_resources(mcp: MCPServer) -> None:
         mime_type=_MIME_TYPE,
         security=_TEMPLATE_PARAMETERS,
     )(_queries)
+    register_subscriptions(mcp)

@@ -343,6 +343,71 @@ raises `ResourceError` with the envelope's `error` text, which the SDK surfaces 
 client as a `-32603` protocol error whose message is that text — the same message a
 `tools/call` would return in its envelope.
 
+### MCP resource subscriptions
+
+The three `access://` resources notify subscribers when a tool call **made through
+this server** changes the database schema and succeeds (S1-S5, `mcp_tools/_subscriptions.py`,
+`tests/unit/test_resource_subscriptions.py`). No file watching, polling or background
+timer exists: changes made outside this server (another process, the Access UI or a
+direct file edit) are not detected and send no notification.
+
+**Protocol paths.** Both negotiated paths subscribe to the same three templates:
+
+- `2025-11-25` (`initialize`): `resources/subscribe` and `resources/unsubscribe` are
+  served on the low-level server and the server advertises `resources.subscribe`.
+  Subscriptions are tracked per legacy client connection (SDK 2.3's `ServerSession` is a
+  per-request proxy, so the persistent `Connection` is the session identity) and only
+  that subscriber receives `notifications/resources/updated`.
+- `2026-07-28` (`server/discover`): `subscriptions/listen` is served by the SDK's
+  `InMemorySubscriptionBus`; `Context.notify_resource_updated(uri)` publishes to it and
+  each listen stream receives only its requested `resourceSubscriptions` URIs.
+
+**Subscription validation.** A URI must match one of the three templates above with
+non-empty `{path}` (and `{table}`) segments. Any other URI — including an empty path or
+an extra segment — is rejected with `INVALID_PARAMS` (`Unsupported resource URI: <uri>`)
+on both paths. Validation is purely syntactic: subscribing **never opens the database**
+and never applies the allowed-folder guard (a syntactically valid URI for a path outside
+`ACCESS_MCP_ALLOWED_DIRS` is accepted; reading it later still fails the guard).
+
+**When notifications are sent.** Only after a successful envelope (`success: true` and
+not `isError`). A failed call, a confirm refusal, a user cancellation, an error
+envelope, a read tool and a data-only write all send nothing. Sending is best effort
+from the tool's worker thread (`anyio.from_thread.run`, like progress): a missing request
+context (direct/CLI call) or any send failure leaves the tool result byte-identical.
+
+**Which tools notify and which URIs.** Every non-`READ_ONLY` tool is in one closed,
+explicit classification in `mcp_tools/_subscriptions.py` (`SCHEMA_CHANGING_TOOLS` or
+`NON_SCHEMA_CHANGING_TOOLS`); a guard test fails when a tool is in neither. The database
+path comes from the call's `path` argument (or the active tracked connection when there
+is no path; `create_access_database` uses `params.path` when supplied).
+
+| Tool group | Notified URIs |
+|---|---|
+| `create_table`, `alter_table`, `delete_table`, `create_index`, `drop_index`, `create_relationship`, `create_linked_table`, `refresh_linked_table`, `unlink_table`, `upsert_linked_table` | `tables` plus `tables/{table}` for each table named in `params` (`source_table`/`dest_table` for a relationship; the linked table `name`) |
+| `delete_relationship` (no table argument) | `tables` only |
+| `create_query`, `set_query_sql`, `delete_query`, `save_query` | `queries` |
+| `execute_raw_sql`, `execute_sql_script` | `tables` only when the SQL contains a `CREATE`, `ALTER` or `DROP` statement; `SELECT`/`INSERT`/`UPDATE`/`DELETE` notify nothing. The affected table is unknown from DDL text, so only the list resource is notified |
+| `versioning_import_object` with `kind=query`, `versioning_import_all` | `queries` |
+| `import_form_from_text`, `import_report_from_text` | none (imported objects have no `access://` resource) |
+| `create_access_database`, `maintenance_salvage_database` | `tables` and `queries` (whole database surface) |
+| All other non-`READ_ONLY` tools (`insert_data`, `update_data`, `delete_data`, `export_data`; automation form/report/macro/VBA writes; maintenance backup/dev-copy/compact/repair/convert; `set_database_property`; versioning exports; `generate_sql`, documentation tools; `upload_schema`, `transfer_data`) | none — explicit `NON_SCHEMA_CHANGING_TOOLS` |
+
+The same percent-encoding as D1 (`quote(value, safe="")`) builds every notified URI.
+
+### MCP cache hints
+
+`build_server` passes `MCPServer(cache_hints=...)` (`server.py`) with the approved
+freshness hints (S6, `tests/unit/test_cache_hints.py`):
+
+| Method | `ttlMs` | `cacheScope` |
+|---|---|---|
+| `tools/list`, `prompts/list`, `resources/list`, `resources/templates/list` | `3600000` (1 hour) | `private` |
+| `resources/read` | `0` (no caching) | `private` |
+
+Only clients on `2026-07-28` see `ttlMs`/`cacheScope` in those results; the
+`2025-11-25` path omits both fields and its results are unchanged. The `full`-profile
+`tools/list` digest stays `14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e`.
+
 ## MCP progress notifications
 
 Eight long-running tools report progress (C4 and `odd/tasks/more-progress.md`). Every

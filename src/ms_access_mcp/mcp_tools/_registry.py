@@ -32,6 +32,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
 
 from ._elicitation import gate_confirm
+from ._subscriptions import notify_schema_change
 
 ToolFn: TypeAlias = Callable[..., Any]
 ToolRegistry: TypeAlias = dict[str, tuple[ToolFn, str, ToolAnnotations]]
@@ -185,6 +186,7 @@ def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
         registered = attach_result_envelope(fn, name=name)
         if classification != READ_ONLY:
             registered = gate_confirm(registered, title=derive_title(name))
+            registered = notify_schema_change(registered, name=name)
         mcp.add_tool(
             registered,
             name=name,

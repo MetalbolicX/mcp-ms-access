@@ -1,7 +1,7 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
 Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C4 (for `transfer_data`),
-D1 and the F1/F2 compatibility check (marked **Applied** below); everything else is
+D1, D2, F3 and the F1/F2 compatibility check (marked **Applied** below); everything else is
 still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
@@ -17,7 +17,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Tools | 21 core + profile-gated profiles, registered via `mcp.add_tool(fn, name=..., description=...)` | `mcp_tools/_registry.py:22` |
 | Tool metadata | `annotations` and `title` on every tool (A2, A4); no tool `icons`; one shared `output_schema` (B2) | `mcp_tools/_registry.py` |
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))`; all share the three icons (A3) | `mcp_tools/prompts.py` |
-| Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1); no static resources | `mcp_tools/resources.py`, `server.py` `build_server` |
+| Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1), with schema-change subscriptions (D2) and cache hints (F3); no static resources | `mcp_tools/resources.py`, `mcp_tools/_subscriptions.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata, an `instructions` text (A1) and `serverInfo.icons` (A3) | `server.py` `build_server`, `icons.py` |
 | Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper; no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
 
@@ -189,7 +189,8 @@ the surface changes.
 ## D. Resources
 
 A read-only Access database is a natural resource, and resources are the surface that
-supports caching, templating and subscription. D1 is applied; D2 is still a candidate.
+supports caching, templating and subscription. D1 and D2 are applied; F3 is applied
+under F below.
 
 ### D1. Static and templated resources — **Applied**
 Three read-only templates in `mcp_tools/resources.py`, registered by `build_server`
@@ -204,9 +205,16 @@ envelope is raised as `ResourceError`, so the client receives the tool's own err
 Guard tests: `tests/unit/test_mcp_resources.py`. See "MCP resources" in
 `docs/02-contracts.md`.
 
-### D2. Live values and subscriptions
-`ctx.read_resource(...)`, `notify_resource_updated(...)` for a table whose
-contents change underneath the client.
+### D2. Schema resource subscriptions — **Applied**
+Schema resource subscriptions are served on both protocol paths: legacy
+`resources/subscribe`/`resources/unsubscribe` with per-client-connection state and
+`notifications/resources/updated` on `2025-11-25`, and `subscriptions/listen` through
+`Context.notify_resource_updated` on `2026-07-28`. Subscriptions are validated against
+the three D1 templates without opening any database; only successful schema-changing
+tool calls made through this server notify (including raw SQL only for DDL), and
+changes made outside this server are not detected. Sending is best effort from the tool
+worker thread and never changes the tool result. See "MCP resource subscriptions" in
+`docs/02-contracts.md`; guard tests: `tests/unit/test_resource_subscriptions.py`.
 
 ---
 
@@ -241,10 +249,12 @@ The `2026-07-28` path carries `resultType: "complete"` (same test module); the
 automatically (`CallToolResult.result_type` defaults to `"complete"`). No work
 beyond verifying that older clients ignore it.
 
-### F3. Cache hints
-SEP-2549 adds `ttlMs` / `cacheScope` to list and read results
-(`MCPServer(cache_hints=...)`). Low value for a local stdio server whose data
-changes per query; worth it only if a client starts caching aggressively.
+### F3. Cache hints — **Applied**
+`build_server` passes `MCPServer(cache_hints=...)` so `tools/list`, `prompts/list`,
+`resources/list` and `resources/templates/list` carry `ttlMs=3600000` with `private`
+scope, and `resources/read` carries `ttlMs=0` with `private` scope. Only the
+`2026-07-28` path sees the fields; `2025-11-25` results are unchanged. See "MCP cache
+hints" in `docs/02-contracts.md`; `tests/unit/test_cache_hints.py`.
 
 ### F4. Extensions framework
 SEP-2133 lets a server publish a named bundle of methods. Useful only if another
