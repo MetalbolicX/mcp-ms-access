@@ -45,7 +45,7 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S6, S7 | worker, test-first, one commit (cache hints) | `51ac884`, review not due (medium, under budget) |
-| T3 | S9 | parent inline, test-first, one commit; native review (Risk: item 4) | |
+| T3 | S9 | parent inline, test-first, one commit; native review (Risk: item 4) | `b5e91ee`, review-edc07a2f9b3bf0b1 approved |
 | T2 | S1-S5, S7, S8 | worker, test-first, one commit; native review (Risk: item 4, notifications from tool worker threads and per-session subscription state) | `df49b13`, review-4d78693c34eb498e approved |
 
 ## Log
@@ -79,3 +79,7 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
 - L5 T3 (parent inline): `_database_paths` returns the explicit path, or every open session's path;
   the wrapper notifies the union. RED: with two open databases only one was notified. GREEN 52
   subscription tests; full suite (own --basetemp) 2931 passed, 3 skipped; ruff clean; pyright 0.
+- L6 Native review of T3 `b5e91ee` (risk, escalated item 4): review-edc07a2f9b3bf0b1 approved. Advisory
+  SUGGESTION R1-fanout-activity-oracle: a client that subscribed to the URI of a database it cannot
+  read now also hears about unpathed changes to it (notices carry only the URI, no content; follows
+  from the by-design syntactic subscribe). Merged to main and pushed per the user.
