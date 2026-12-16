@@ -40,8 +40,8 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T1 | S6, S7 | worker, test-first, one commit (cache hints) | |
-| T2 | S1-S5, S7, S8 | worker, test-first, one commit; native review (Risk: item 4, notifications from tool worker threads and per-session subscription state) | |
+| T1 | S6, S7 | worker, test-first, one commit (cache hints) | `51ac884`, review not due (medium, under budget) |
+| T2 | S1-S5, S7, S8 | worker, test-first, one commit; native review (Risk: item 4, notifications from tool worker threads and per-session subscription state) | `df49b13`, review-4d78693c34eb498e approved |
 
 ## Log
 
@@ -57,3 +57,17 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
   `CacheHint(ttl_ms, scope)` (`mcp/server/caching.py`), cacheable methods in
   `mcp_types.methods.CACHEABLE_METHODS`. Whether `MCPServer` exposes the subscribe handlers directly
   is not yet checked.
+- L3 Evidence (worker + parent): MCPServer has no subscribe parameter; the legacy handlers are added
+  on the low-level server (`add_request_handler`, `mcp/server/lowlevel/server.py:484`), which also
+  advertises `resources.subscribe`; legacy subscriptions are keyed by the persistent `Connection`
+  (the per-request `ServerSession` is a proxy); the modern path uses the SDK's `subscriptions/listen`
+  bus. Wrapper `notify_schema_change` runs the tool, returns its result unchanged, and notifies only
+  on a success envelope; send errors are swallowed. T1 RED `assert 0 == 3600000`; T2 RED `Method not
+  found` on `resources/subscribe`; 50 subscription tests. Parent full suite (own --basetemp): 2929
+  passed, 3 skipped; ruff clean; pyright 0. Docs for both parts committed with T2.
+- L4 Reviews: `51ac884` assessed not due. `df49b13` review-4d78693c34eb498e (risk, escalated item 4)
+  approved. Advisories: WARNING R1-path-attribution (`_subscriptions.py:341-347`): with no `path`
+  argument the database is taken from the first tracked session in the global registry, which may not
+  be the one the call changed when several are open (parent confirmed in the code). SUGGESTION
+  R1-syntactic-subscribe: subscribing accepts any well-formed URI, including paths outside the allowed
+  folders (by design, S4; reads still enforce the guard).
