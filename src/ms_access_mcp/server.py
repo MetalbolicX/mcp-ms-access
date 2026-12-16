@@ -8,6 +8,7 @@ import sys
 from contextlib import asynccontextmanager
 from importlib.metadata import version as distribution_version
 
+from mcp.server.caching import CacheableMethod, CacheHint
 from mcp.server.mcpserver import MCPServer
 
 from .application.database import DatabaseUseCases
@@ -32,6 +33,16 @@ _PACKAGE_NAME = "ms-access-mcp"
 #: resources are registered exactly where these tools are present (spec S3), so a profile
 #: cannot publish a resource template without the matching tool.
 _READ_TOOLS_MODULE = "ms_access_mcp.mcp_tools.core"
+
+#: Spec S6 cache hints: static lists stay fresh for one hour, schema reads are never
+#: cached, both private to the requesting authorization context.
+_CACHE_HINTS: dict[CacheableMethod, CacheHint] = {
+    "tools/list": CacheHint(ttl_ms=3_600_000, scope="private"),
+    "prompts/list": CacheHint(ttl_ms=3_600_000, scope="private"),
+    "resources/list": CacheHint(ttl_ms=3_600_000, scope="private"),
+    "resources/templates/list": CacheHint(ttl_ms=3_600_000, scope="private"),
+    "resources/read": CacheHint(ttl_ms=0, scope="private"),
+}
 
 #: The ``initialize`` instructions from spec S1 (approved L2, corrected L3). One string,
 #: four lines joined with ``\n``, no trailing newline, backticks kept verbatim.
@@ -120,6 +131,7 @@ def build_server(profile: str = "core") -> MCPServer:
         instructions=INSTRUCTIONS,
         icons=load_icons(),
         lifespan=lifespan,
+        cache_hints=_CACHE_HINTS,
     )
     register_prompts(mcp)
 
