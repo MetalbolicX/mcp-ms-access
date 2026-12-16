@@ -36,11 +36,16 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
   protocol paths, what is not detected: changes made outside this server) and the cache hints;
   `docs/mcp-protocol-upgrades.md` marks D2 and F3 applied.
 
+- S9 (review R1-path-attribution, user: "Fix first, then merge and push"): a schema-changing call
+  without a `path` argument notifies every open database (each tracked session's path), never just
+  the first one; a call with a `path` notifies only that database.
+
 ## Tasks
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
 | T1 | S6, S7 | worker, test-first, one commit (cache hints) | `51ac884`, review not due (medium, under budget) |
+| T3 | S9 | parent inline, test-first, one commit; native review (Risk: item 4) | |
 | T2 | S1-S5, S7, S8 | worker, test-first, one commit; native review (Risk: item 4, notifications from tool worker threads and per-session subscription state) | `df49b13`, review-4d78693c34eb498e approved |
 
 ## Log
@@ -71,3 +76,6 @@ Branch `feat/subscriptions-cache` from main `f1238c2`.
   be the one the call changed when several are open (parent confirmed in the code). SUGGESTION
   R1-syntactic-subscribe: subscribing accepts any well-formed URI, including paths outside the allowed
   folders (by design, S4; reads still enforce the guard).
+- L5 T3 (parent inline): `_database_paths` returns the explicit path, or every open session's path;
+  the wrapper notifies the union. RED: with two open databases only one was notified. GREEN 52
+  subscription tests; full suite (own --basetemp) 2931 passed, 3 skipped; ruff clean; pyright 0.

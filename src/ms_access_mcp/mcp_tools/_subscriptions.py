@@ -338,25 +338,32 @@ def affected_uris(tool_name: str, arguments: Mapping[str, Any], db_path: str | N
     return ()
 
 
-def _active_connection_path() -> str | None:
-    """Return a tracked persistent session's database path, when one exists."""
-    for session in list(registry.snapshot()):
-        candidate = getattr(session, "_db_path", None)
-        if isinstance(candidate, str) and candidate:
-            return candidate
-    return None
+def _open_database_paths() -> tuple[str, ...]:
+    """Return the database path of every tracked open session, sorted and without repeats."""
+    paths = {
+        candidate
+        for session in list(registry.snapshot())
+        if isinstance(candidate := getattr(session, "_db_path", None), str) and candidate
+    }
+    return tuple(sorted(paths))
 
 
-def _database_path(tool_name: str, arguments: Mapping[str, Any]) -> str | None:
-    """Resolve the database path from the call's ``path`` argument or active connection."""
+def _database_paths(tool_name: str, arguments: Mapping[str, Any]) -> tuple[str, ...]:
+    """Resolve which databases a call may have changed.
+
+    The call's ``path`` argument (or ``create_access_database``'s ``params.path``) names exactly
+    one. Without it, the call ran on an open connection the arguments do not identify, so every
+    open database is returned: an extra notice only makes a client re-read, while picking one
+    could skip the database that actually changed (review R1-path-attribution).
+    """
     path = arguments.get("path")
     if tool_name == "create_access_database":
         override = _params(arguments).get("path")
         if isinstance(override, str) and override:
-            return override
+            return (override,)
     if isinstance(path, str) and path:
-        return path
-    return _active_connection_path()
+        return (path,)
+    return _open_database_paths()
 
 
 # =============================================================================
@@ -500,9 +507,11 @@ def notify_schema_change(fn: Any, *, name: str) -> Any:
         result = fn(*args, **kwargs)
         try:
             if _is_success(result):
-                db_path = _database_path(name, call_arguments)
-                uris = affected_uris(name, call_arguments, db_path)
-                _notify(ctx, uris)
+                uris: list[str] = []
+                for db_path in _database_paths(name, call_arguments):
+                    uris.extend(uri for uri in affected_uris(name, call_arguments, db_path) if uri not in uris)
+                if uris:
+                    _notify(ctx, tuple(uris))
         except Exception:
             _log.debug("resource subscription notification failed for %s", name, exc_info=True)
         return result
