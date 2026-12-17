@@ -39,7 +39,7 @@ Branch `feat/mrtr-confirm` from main `26adc63`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2, the confirm safety gate) | `ef363d1`, native review blocked (see L5) |
+| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2, the confirm safety gate) | `ef363d1`, review-af8e76734ff0a6a5 approved |
 | T2 | S8, S9 | with T1's docs; C5 docs-only | `ef363d1` |
 
 ## Log
@@ -73,3 +73,9 @@ Branch `feat/mrtr-confirm` from main `26adc63`.
   user's OK the offered `gentle-ai.exe sync --agent pi` ran and failed: `sync Pi CodeGraph: Pi CodeGraph
   MCP capability probe failed: MCP tools/list: context deadline exceeded`; re-inspect still stops with
   the same reason. No review receipt yet.
+- L6 Second sync (user: "Retry the sync once more") exited 0 ("no managed sync actions needed"); START
+  then refused `lenses-invalid` (no lineage) with a ~720-character lenses reason, accepted with a shorter
+  one. Native review of `e68c264..c7e05dc` (risk, escalated item 2): review-af8e76734ff0a6a5 approved.
+  Advisory WARNING R1-modern-callback-error-no-fallback: the 2026-07-28 callback-error case was only in
+  this log, while `docs/02-contracts.md` presented every failed ask as falling back; fixed by adding that
+  row to the confirm outcomes table (docs-only).
