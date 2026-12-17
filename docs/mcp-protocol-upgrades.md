@@ -1,8 +1,9 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C4 (for `transfer_data`),
-D1, D2, F3 and the F1/F2 compatibility check (marked **Applied** below); everything else is
-still a candidate.
+Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C3 (confirmation prompt
+only), C4 (for `transfer_data`), D1, D2, F3 and the F1/F2 compatibility check (marked
+**Applied** below); C5 is documented **Not applicable** below; everything else is still a
+candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
 protocol revisions `2025-11-25` and `2026-07-28`.
@@ -19,7 +20,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))`; all share the three icons (A3) | `mcp_tools/prompts.py` |
 | Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1), with schema-change subscriptions (D2) and cache hints (F3); no static resources | `mcp_tools/resources.py`, `mcp_tools/_subscriptions.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata, an `instructions` text (A1) and `serverInfo.icons` (A3) | `server.py` `build_server`, `icons.py` |
-| Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper; no `list_changed` | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
+| Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper on both protocol paths (`resolve`/`Elicit`); no `list_changed` (C5 not applicable) | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
 SEP-1036, sampling-with-tools SEP-1577, experimental tasks SEP-1686, JSON Schema
@@ -123,31 +124,42 @@ now asks the user directly when the call arrives without it. What was applied:
   `{"success": false, "error": "Cancelled by the user"}` (`isError: true`) without
   calling the body.
 - **Falls back to today's behavior.** No declared elicitation capability, no request
-  context, or a failed `elicitation/create` leaves the call exactly as it was, so the
-  caller gets the existing confirm error. This is also what a client negotiating the
-  modern `2026-07-28` version sees: there the SDK raises `NoBackChannelError` for
-  `elicitation/create` (server-initiated requests are gone), so the gate falls back.
+  context, or a failed legacy `elicitation/create` leaves the call exactly as it was, so
+  the caller gets the existing confirm error (never
+  `MISSING_REQUIRED_CLIENT_CAPABILITY`). A modern `2026-07-28` client is now asked through
+  C3 instead of falling back (the `NoBackChannelError` fallback is gone).
 - **The published contract did not move.** The wrapper publishes the wrapped signature
   (the SDK reads `inspect.signature`, which follows `__wrapped__`, and its injected
   `ctx` is excluded by `skip_names`), so `tools/list` for the `full` profile is
   byte-identical to the pre-C1 baseline (`tests/unit/test_elicitation_confirm.py` pins
   the digest).
 - **Verified through a real client.** An in-memory `mcp.client.Client` with an
-  `elicitation_callback` drives the accept/decline/cancel/approve=false outcomes; the
-  elicit call reuses C4's `anyio.from_thread.run` bridge, and the capability is checked
-  with `ctx.client_capabilities` before asking.
+  `elicitation_callback` drives the accept/decline/cancel/approve=false outcomes on both
+  protocol paths; the capability is checked with `ctx.client_capabilities` before asking,
+  and the legacy path keeps its 300 s deadline and single WARNING.
 
 ### C2. URL-mode elicitation for linked databases
 `2025-11-25` added URL-mode elicitation (SEP-1036) for flows that must leave the
 client — e.g. authorizing the MySQL/PostgreSQL side of a migration
 (`backends/migration/`). `ctx.elicit_url(...)`.
 
-### C3. Multi round-trip requests (MRTR, `2026-07-28`)
-SEP-2322 introduces `InputRequiredResult` / `inputRequests` so a server can pause
-a tool call and resume it after the client supplies input. The SDK exposes
-`Resolve(fn)` and `Elicit(message, schema)` for this. Candidate flows: the
-migration upload wizard, and the documentation pipeline when a required field is
-missing.
+### C3. Multi round-trip requests (MRTR, `2026-07-28`) — **Applied** (confirmation prompt only)
+Done in `mcp_tools/_elicitation.py` (`Resolve`/`Elicit`; see "MCP confirm gate and
+elicitation" in `docs/02-contracts.md`). SEP-2322 introduces `InputRequiredResult` /
+`inputRequests` so a server can pause a tool call and resume it after the client supplies
+input. The confirm gate now uses the SDK's `Resolve(fn)`/`Elicit(message, schema)`
+resolver on both protocols: on `2026-07-28` the call returns `InputRequiredResult` with
+the same `approve` question and resumes as if `confirm=True` when the client retries with
+approval; on `2025-11-25` the resolver asks mid-call as before. The wrapper carries the
+`Resolve` marker in its own `__annotations__` (the SDK reads the registered callable's
+hints, not `__wrapped__`), and the registration wrappers preserve it. Decline, cancel or
+approve=false still returns exactly `{"success": false, "error": "Cancelled by the
+user"}` without calling the body; a client without elicitation capability still gets
+today's confirm error. The 300 s deadline and single WARNING remain on the legacy path;
+on `2026-07-28` the client decides when to answer and the SDK seals `requestState`
+(600 s TTL), rejecting tampered or expired state. The full-profile `tools/list` digest is
+unchanged. Other C3 flows (the migration upload wizard and the documentation pipeline
+when a required field is missing) are not done.
 
 ### C4. Progress notifications — **Applied** (eight long-running tools)
 Done for `transfer_data` in `mcp_tools/migration.py` through one shared helper,
@@ -179,10 +191,11 @@ server process sees (its per-object loop runs in the child worker; no IPC was ad
 and salvage reports each table after the DAO copy returns its report. An unknown
 `total` (export with no adapter row count) is sent without `total`.
 
-### C5. `list_changed` notifications
-`ctx.notify_tools_changed()` / `notify_prompts_changed()` — the server builds
-per-profile tool sets, so a client that cached the tool list should be told when
-the surface changes.
+### C5. `list_changed` notifications — **Not applicable**
+The tool, prompt and resource surface is fixed by `build_server(profile)` and never
+changes while the server runs; operator switches refuse calls instead of hiding tools.
+`listChanged` is `false` on `2025-11-25` and `true` on `2026-07-28` (derived by the SDK
+from `subscriptions/listen`), and no change notice is ever sent. No code for C5.
 
 ---
 

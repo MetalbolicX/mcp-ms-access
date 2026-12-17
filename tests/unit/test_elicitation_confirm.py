@@ -116,10 +116,9 @@ def _call(
 ) -> Any:
     """Call *tool* once through an in-memory client, optionally declaring elicitation.
 
-    ``mode="legacy"`` is the negotiated protocol real MCP clients use today: it is the
-    mode whose transport still carries a server-initiated request. At modern versions
-    the SDK raises ``NoBackChannelError`` for ``elicitation/create``, which is S5's
-    fallback (covered by its own test).
+    ``mode="legacy"`` drives the ``2025-11-25`` back-channel path; ``mode="auto"``
+    negotiates ``2026-07-28``, where the same question rides ``InputRequiredResult``
+    and the client retries with its answer (C3).
     """
 
     async def scenario() -> Any:
@@ -367,17 +366,15 @@ class TestFallbackToTodaysBehavior:
         assert result.is_error is True
         assert _envelope(result) == {"success": False, "error": WRITE_POLICY_ERROR}
 
-    def test_modern_client_without_a_back_channel_falls_back(self):
-        """At ``2026-07-28`` the SDK has no server-initiated request at all."""
+    def test_modern_client_is_asked_through_input_required(self):
+        """At ``2026-07-28`` the same question rides ``InputRequiredResult`` (C3)."""
         elicitor = _Elicitor(approve=True)
 
         result = _call("core", "execute_raw_sql", {"path": "", "sql": "SELECT 1"}, elicitor, mode="auto")
 
-        # The request could not be sent (NoBackChannelError), so the callback never saw
-        # it and the caller gets exactly today's confirm error.
-        assert elicitor.requests == []
+        assert len(elicitor.requests) == 1
         assert result.is_error is True
-        assert _envelope(result) == {"success": False, "error": WRITE_POLICY_ERROR}
+        assert _envelope(result) == {"success": False, "error": "Not connected"}
 
 
 # =============================================================================

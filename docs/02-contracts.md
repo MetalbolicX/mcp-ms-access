@@ -466,13 +466,18 @@ policy or environment gate changed. On the `full` profile that is **75 of 131 to
 Read-only tools that merely accept `confirm` (`get_er_diagram`, `is_connected`,
 `get_migration_status`, `get_forms`, …) are not gated and never ask.
 
+The gate works on both protocol paths: on `2025-11-25` it sends one `elicitation/create`
+mid-call; on `2026-07-28` the call returns `InputRequiredResult` carrying the same question
+and resumes as if `confirm=True` when the client retries with approval.
+
 | Call | Outcome |
 |---|---|
 | `confirm=true` | runs exactly as before; no question is asked |
-| no `confirm=true`, client declared elicitation, user approves | one `elicitation/create`, then the tool runs **once** with `confirm=True`; write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`, `ACCESS_MCP_ALLOW_DOC_WRITE` and the allowed folders still decide |
+| no `confirm=true`, client declared elicitation, user approves | one question (`elicitation/create` on `2025-11-25`, `InputRequiredResult` then client retry on `2026-07-28`), then the tool runs **once** with `confirm=True`; write policy, `ACCESS_MCP_ENABLE_VBA_WRITES`, `ACCESS_MCP_ALLOW_DOC_WRITE` and the allowed folders still decide |
 | no `confirm=true`, decline / cancel / accept without approval | `{"success": false, "error": "Cancelled by the user"}` with `isError: true`; the tool body never runs |
-| no `confirm=true`, no declared capability, no request context, or the request fails | no question; the tool runs with `confirm` as passed, so the caller gets exactly today's confirm error |
-| no `confirm=true`, the client never answers | the same fallback once `ELICITATION_TIMEOUT_SECONDS` (300 s) elapses: the pending request is cancelled, the tool's worker thread is released, and the caller gets today's confirm error |
+| no `confirm=true`, no declared capability, no request context, or a failed ask | no question; the resolver returns a plain fallback value (never `MISSING_REQUIRED_CLIENT_CAPABILITY`), so the tool runs with `confirm` as passed and the caller gets exactly today's confirm error |
+| no `confirm=true`, legacy client never answers | the same fallback once `ELICITATION_TIMEOUT_SECONDS` (300 s) elapses: the pending request is cancelled, the tool's worker thread is released, and the caller gets today's confirm error |
+| no `confirm=true`, modern client decides when to answer | the SDK seals `requestState` (600 s TTL) and rejects tampered or expired state with JSON-RPC `INVALID_PARAMS` (`Invalid or expired requestState`); the tool body never runs |
 
 The question carries a single required boolean, `approve`. Its message names the tool's
 display title (`derive_title`) and, when the call has one, the `path`, and abbreviates
@@ -483,31 +488,37 @@ recognises are replaced with `<redacted>` - the `path` value goes through the sa
 screening, so a credential-shaped path is redacted while an ordinary path is still
 shown, abbreviated like every other value.
 
-The gate is best-effort by design (fail toward the existing behavior): it checks
-`ctx.client_capabilities` before asking, reuses C4's `anyio.from_thread.run` bridge
-because sync tools run on a worker thread, bounds the wait with an
-`anyio.fail_after(ELICITATION_TIMEOUT_SECONDS)` scope on the event-loop side (300 s), and
-any failure or timeout leaves the call untouched. Cancelling the awaited request is safe:
-the SDK writes the courtesy `notifications/cancelled` and drops its waiter, so the same
-session serves later calls normally. A failed or timed-out send logs exactly one WARNING
-on `ms_access_mcp.mcp_tools._elicitation` naming the tool title and the failure kind (the
+The gate is best-effort by design (fail toward the existing behavior): the resolver
+checks `ctx.client_capabilities` itself before asking, so a client without the capability
+never reaches the SDK capability error. It runs on the event loop before the tool body:
+on the legacy path it awaits `ctx.elicit` inside an
+`anyio.fail_after(ELICITATION_TIMEOUT_SECONDS)` scope (300 s), and any failure or timeout
+leaves the call untouched. Cancelling the awaited request is safe: the SDK writes the
+courtesy `notifications/cancelled` and drops its waiter, so the same session serves later
+calls normally. A failed or timed-out legacy send logs exactly one WARNING on
+`ms_access_mcp.mcp_tools._elicitation` naming the tool title and the failure kind (the
 exception class name, or `timeout`), never an argument value; a client that merely lacks
-the capability, and a decline or cancel, log nothing.
-At the modern `2026-07-28` protocol version the SDK raises `NoBackChannelError` for
-server-initiated requests, so a modern client always takes the fallback path and sees
-today's behavior; the legacy `initialize` handshake (what MCP clients negotiate today)
-carries the back-channel.
+the capability, and a decline or cancel, log nothing. On `2026-07-28` the resolver returns
+the SDK `Elicit` marker instead, so the client decides when to answer and no server-side
+deadline applies; the SDK's `RequestStateBoundary` seals `requestState` (600 s TTL) and
+rejects tampered or expired state. C3 is applied for this confirmation prompt only; other
+C3 flows (the migration upload wizard and documentation pipeline questions) are not done.
 
-The wrapper publishes the wrapped signature, and the SDK builds both schemas from
-`inspect.signature` (following `functools.wraps`' `__wrapped__`) while excluding the
-injected `Context` parameter with `skip_names`, so every tool's `inputSchema`, `title`,
-`annotations` and `outputSchema` stay byte-identical: `tests/unit/test_elicitation_confirm.py`
-pins the `full`-profile `tools/list` digest and keeps
-`tests/unit/test_output_schema.py` unchanged. Guard tests also cover the accepted,
-declined/cancelled, fallback (missing capability and failing request), deadline
-timeout, read-only, path-screening and message-redaction paths through a real in-memory
-`mcp.client.Client`, including the warning (and its absence) and `transfer_data`'s
-progress notifications (C4) through the wrapper.
+The wrapper carries the SDK `Resolve(...)` marker on its injected `ctx` parameter in the
+registered callable's own `__annotations__` (`mcp/server/mcpserver/resolve.py:210`; not
+`__wrapped__`), and the registration wrappers (`attach_result_envelope`, `gate_confirm`,
+`notify_schema_change`) preserve that marker. The SDK discovers the resolver from the
+wrapper itself, runs it before the body, and excludes both `ctx` and the resolved
+parameter from `inputSchema` (`mcp/server/mcpserver/tools/base.py:99-106`), so every
+tool's `inputSchema`, `title`, `annotations` and `outputSchema` stay byte-identical:
+`tests/unit/test_elicitation_confirm.py` pins the `full`-profile `tools/list` digest and
+keeps `tests/unit/test_output_schema.py` unchanged. Guard tests cover both protocol
+paths through a real in-memory `mcp.client.Client`
+(`tests/unit/test_confirm_input_required.py` plus the C1 tests), including accepted,
+declined/cancelled, fallback (missing capability and failing legacy request), legacy
+deadline timeout, tampered/expired `requestState`, read-only, path-screening and
+message-redaction paths, and `transfer_data`'s progress notifications (C4) through the
+wrapper.
 
 ## Credentials contract
 

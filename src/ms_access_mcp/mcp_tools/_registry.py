@@ -31,7 +31,7 @@ from mcp.server.mcpserver.utilities.context_injection import find_context_parame
 from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
 
-from ._elicitation import gate_confirm
+from ._elicitation import gate_confirm, resolve_marker_annotations
 from ._subscriptions import notify_schema_change
 
 ToolFn: TypeAlias = Callable[..., Any]
@@ -168,7 +168,9 @@ def attach_result_envelope(fn: ToolFn, *, name: str | None = None) -> ToolFn:
     # (``.../utilities/context_injection.py:27``) and keeps it out of the input schema with
     # ``skip_names`` (``.../tools/base.py:89,99-105``). A fresh dict, shared with nothing.
     context_name = find_context_parameter(fn)
-    wrapper.__annotations__ = {} if context_name is None else {context_name: Context | None}
+    annotations: dict[str, Any] = {} if context_name is None else {context_name: Context | None}
+    annotations.update(resolve_marker_annotations(fn))
+    wrapper.__annotations__ = annotations
     return wrapper
 
 

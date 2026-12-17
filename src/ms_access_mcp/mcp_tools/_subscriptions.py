@@ -41,6 +41,7 @@ from mcp.types import (
 )
 
 from ..backends.script import parse_script_lines
+from ._elicitation import active_context, resolve_marker_annotations
 from ._session_registry import registry
 
 __all__ = [
@@ -501,8 +502,11 @@ def notify_schema_change(fn: Any, *, name: str) -> Any:
 
     @functools.wraps(fn)
     def wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> Any:
+        actual_context = active_context(ctx)
         call_arguments = _call_arguments(fn, args, kwargs)
         if context_name is not None:
+            # Pass the resolved value through unchanged: a gated inner wrapper needs its
+            # resolver outcome, and a direct context is already the real Context.
             kwargs[context_name] = ctx
         result = fn(*args, **kwargs)
         try:
@@ -511,12 +515,17 @@ def notify_schema_change(fn: Any, *, name: str) -> Any:
                 for db_path in _database_paths(name, call_arguments):
                     uris.extend(uri for uri in affected_uris(name, call_arguments, db_path) if uri not in uris)
                 if uris:
-                    _notify(ctx, tuple(uris))
+                    _notify(actual_context, tuple(uris))
         except Exception:
             _log.debug("resource subscription notification failed for %s", name, exc_info=True)
         return result
 
     if prepared_signature is not None:
         setattr(wrapper, "__signature__", prepared_signature)
-    wrapper.__annotations__ = {"ctx": Context | None}
+    annotations = resolve_marker_annotations(fn)
+    if not annotations:
+        annotations = {"ctx": Context | None}
+    elif "ctx" not in annotations:
+        annotations = {"ctx": Context | None, **annotations}
+    wrapper.__annotations__ = annotations
     return wrapper
