@@ -39,8 +39,8 @@ Branch `feat/mrtr-confirm` from main `26adc63`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2, the confirm safety gate) | |
-| T2 | S8, S9 | with T1's docs; C5 docs-only | |
+| T1 | S1-S7 | worker, test-first, one commit; native review (Risk: item 2, the confirm safety gate) | `ef363d1`, native review blocked (see L5) |
+| T2 | S8, S9 | with T1's docs; C5 docs-only | `ef363d1` |
 
 ## Log
 
@@ -57,3 +57,19 @@ Branch `feat/mrtr-confirm` from main `26adc63`.
   (`request_state.py:246-360`, TTL 600 s). Today on `2026-07-28` the C1 gate falls back because
   `elicitation/create` raises `NoBackChannelError` (`_elicitation.py:151-154`). Surface never changes
   after `build_server` (only `add_tool` at `_registry.py:190`; no `notify_*_changed` anywhere).
+- L4 Evidence (worker + parent): the gated wrapper's injected `ctx` carries
+  `Annotated[<ElicitationResult union> | Context | None, Resolve(resolver)]`; `attach_result_envelope`
+  and `notify_schema_change` copy the marker into their own `__annotations__` (`resolve_marker_annotations`).
+  The resolver records the real `Context` in a ContextVar because the SDK overwrites `ctx` with the
+  outcome; the SDK wraps plain resolver values as accepted (`resolve.py:655`), so no-question calls keep
+  `confirm` as passed and still get the real context; resolvers run sequentially in the request task
+  (`resolve.py:503`). Old in-body `anyio.from_thread.run` path removed; legacy deadline now bounds the
+  async resolver. Changed test: `test_modern_client_without_a_back_channel_falls_back` became
+  `test_modern_client_is_asked_through_input_required`. RED `assert 0 == 1` (approve did not run the body
+  on 2026-07-28); GREEN 18 new tests, focused 158; parent full suite (own --basetemp) 2949 passed,
+  3 skipped; ruff clean; pyright 0. Known limit: on 2026-07-28 a client that declares elicitation but
+  whose callback returns an error makes the SDK client raise before retrying; no server fallback there.
+- L5 Native review of `ef363d1` (risk, escalated item 2) stopped `managed_assets_outdated`. With the
+  user's OK the offered `gentle-ai.exe sync --agent pi` ran and failed: `sync Pi CodeGraph: Pi CodeGraph
+  MCP capability probe failed: MCP tools/list: context deadline exceeded`; re-inspect still stops with
+  the same reason. No review receipt yet.
