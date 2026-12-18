@@ -2,8 +2,8 @@
 
 Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C3 (confirmation prompt
 only), C4 (for `transfer_data`), D1, D2, F3 and the F1/F2 compatibility check (marked
-**Applied** below); C5 is documented **Not applicable** below; everything else is still a
-candidate.
+**Applied** below); C2 and C5 are documented **Not applicable** below; everything else is
+still a candidate.
 
 Written after upgrading the Python MCP SDK from `1.30.0` to `2.3.0` and reviewing the
 protocol revisions `2025-11-25` and `2026-07-28`.
@@ -138,10 +138,35 @@ now asks the user directly when the call arrives without it. What was applied:
   protocol paths; the capability is checked with `ctx.client_capabilities` before asking,
   and the legacy path keeps its 300 s deadline and single WARNING.
 
-### C2. URL-mode elicitation for linked databases
+### C2. URL-mode elicitation for linked databases — **Not applicable**
 `2025-11-25` added URL-mode elicitation (SEP-1036) for flows that must leave the
 client — e.g. authorizing the MySQL/PostgreSQL side of a migration
 (`backends/migration/`). `ctx.elicit_url(...)`.
+
+Not applied, by decision. URL mode sends the user to a web page outside the client and
+returns only whether they agreed to open it (`AcceptedUrlElicitation` carries no data,
+`mcp/server/elicitation.py`); it exists for entering secrets or signing in where the
+model cannot see them. It does not fit this server:
+
+- **There is no page to send the user to.** The server runs over stdio only
+  (`server.py`, `cli.py` `mcp`), and `tests/unit/test_architecture_boundaries.py`
+  forbids web-server dependencies (starlette, uvicorn, fastapi). Collecting a password
+  through URL mode would need a new local listener that writes the credential store, a
+  separate security feature.
+- **Credentials already stay out of the client.** Migration and linked-table tools resolve
+  connections from named profiles server-side, hard-reject literal passwords in connection
+  strings (`application/migration.py`, `application/database.py`), and tell the user to
+  run `ms-access-mcp credentials profile set --name <name>` locally.
+- **The modern protocol removes it.** `2026-07-28` defines no server-to-client requests, so
+  `elicitation/create` in URL mode, `notifications/elicitation/complete` and
+  `URLElicitationRequiredError` (`-32042`) are gone there (`mcp_types/methods.py`); a
+  `Resolve` marker supports form mode only. Anything built now would work only for
+  `2025-11-25` clients.
+
+The only flow that fits without hosting a page is a link to the database vendor's own
+documentation after an authentication error, which adds little over the existing CLI
+advice. Revisit if the server gains an HTTP transport or an OAuth-based connection (for
+example Azure AD for SQL Server).
 
 ### C3. Multi round-trip requests (MRTR, `2026-07-28`) — **Applied** (confirmation prompt only)
 Done in `mcp_tools/_elicitation.py` (`Resolve`/`Elicit`; see "MCP confirm gate and
