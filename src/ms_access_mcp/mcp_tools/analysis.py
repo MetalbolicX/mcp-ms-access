@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from contextvars import ContextVar
 from functools import wraps
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
+from pydantic import BaseModel, PrivateAttr
 
 from ..application.analysis import QueryAnalyzerService
 from ..application.database import DatabaseUseCases
@@ -18,8 +21,9 @@ from ..application.documentation_limits import ensure_evidence_within_limit
 from ..application.documentation_render import ReportDoc, render_document
 from ..application.documentation_runtime import run_documentation_inspection
 from ..application.documentation_save import DocumentationSaveService, DocumentationWritePolicy
-from ..safety import allowed_dirs_from_env
+from ..safety import allowed_dirs_from_env, is_path_allowed
 from ._progress import progress_callback
+from ._questions import Question, QuestionBinding, with_questions
 from ._registry import ADDITIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
 from ._session_registry import SessionOpenError, registry
 from .core import _result_to_dict, to_mcp_result
@@ -36,9 +40,7 @@ class _ToolSession:
     def open(self, *, readonly: bool):
         if self.database is None:
             self.database = self.stack.enter_context(
-                registry.open_session(
-                    self.path, readonly=readonly, allowed_dirs=allowed_dirs_from_env()
-                )
+                registry.open_session(self.path, readonly=readonly, allowed_dirs=allowed_dirs_from_env())
             )
         return self.database
 
@@ -89,13 +91,15 @@ def get_er_diagram(path: str, params: dict[str, Any] | None = None, confirm: boo
         return to_mcp_result({"success": False, "error": result.message})
 
     data = result.data
-    return to_mcp_result({
-        "success": True,
-        "nodes": data.get("nodes", []),
-        "edges": data.get("edges", []),
-        "node_count": data.get("node_count", 0),
-        "edge_count": data.get("edge_count", 0),
-    })
+    return to_mcp_result(
+        {
+            "success": True,
+            "nodes": data.get("nodes", []),
+            "edges": data.get("edges", []),
+            "node_count": data.get("node_count", 0),
+            "edge_count": data.get("edge_count", 0),
+        }
+    )
 
 
 # =============================================================================
@@ -280,7 +284,9 @@ def documentation_save(
 
     allowed = os.environ.get("ACCESS_MCP_ALLOW_DOC_WRITE", "").casefold() in {"1", "true"}
     if not allowed:
-        return to_mcp_result({"success": False, "error": "Documentation save permission denied: operator doc-write is not enabled."})
+        return to_mcp_result(
+            {"success": False, "error": "Documentation save permission denied: operator doc-write is not enabled."}
+        )
     if not confirm:
         return to_mcp_result({"success": False, "error": "Documentation save requires explicit confirm=True."})
     try:
@@ -296,6 +302,82 @@ def documentation_save(
         return to_mcp_result({"success": True, "data": result.__dict__})
     except Exception as exc:
         return to_mcp_result({"success": False, "error": str(exc)})
+
+
+# =============================================================================
+# Overwrite question (S4-S8)
+# =============================================================================
+
+#: Matches ``application/documentation_save.py``'s rejected database suffixes.
+_DATABASE_SUFFIXES = frozenset({".mdb", ".accdb", ".accde", ".mdw", ".mde"})
+
+
+def _overwrite_answer_model(fingerprint: str) -> type[BaseModel]:
+    """Model the overwrite answer, carrying the round's question-time fingerprint."""
+
+    class OverwriteAnswer(BaseModel):
+        approve: bool
+        _fingerprint: str = PrivateAttr(default=fingerprint)
+
+    return OverwriteAnswer
+
+
+def _overwrite_question_binding() -> QuestionBinding:
+    """Ask before replacing an existing report, approved only if unchanged (S4/S5)."""
+
+    def _build(_ctx: Context, arguments: Mapping[str, Any]) -> Question | None:
+        output_path = arguments.get("output_path")
+        if not isinstance(output_path, str) or not output_path:
+            return None
+        if arguments.get("overwrite") is True:
+            return None
+        if arguments.get("expected_fingerprint") is not None:
+            return None
+        allowed = os.environ.get("ACCESS_MCP_ALLOW_DOC_WRITE", "").casefold() in {"1", "true"}
+        if not allowed:
+            return None
+        destination = Path(output_path).resolve(strict=False)
+        if destination.suffix.casefold() in _DATABASE_SUFFIXES:
+            return None
+        if not is_path_allowed(destination, allowed_dirs_from_env(), must_exist=False):
+            return None
+        if not destination.exists() or not destination.is_file():
+            return None
+        try:
+            fingerprint = DocumentationSaveService.fingerprint(destination)
+        except OSError:
+            return None
+        # The fingerprint is part of the question rendering, so the SDK's question
+        # digest pins it: a changed file yields a different question and the old
+        # approval is discarded instead of being applied to the new content (S5).
+        return Question(
+            message=f"Overwrite {output_path}? (current file SHA-256 {fingerprint})",
+            schema=_overwrite_answer_model(fingerprint),
+            field="approve",
+        )
+
+    def _validate(data: Any) -> bool:
+        return getattr(data, "approve", None) is True
+
+    def _apply(arguments: dict[str, Any], data: Any) -> None:
+        fingerprint = getattr(data, "_fingerprint", None)
+        if isinstance(fingerprint, str):
+            arguments["overwrite"] = True
+            arguments["expected_fingerprint"] = fingerprint
+
+    return QuestionBinding(
+        parameter="question_overwrite",
+        build=_build,
+        validate=_validate,
+        apply=_apply,
+    )
+
+
+documentation_save = with_questions(
+    documentation_save,
+    [_overwrite_question_binding()],
+    name="documentation_save",
+)
 
 
 # =============================================================================
@@ -318,8 +400,7 @@ _TOOLS: ToolRegistry = {
     ),
     "generate_sql": (
         generate_sql,
-        "Generate SQL DDL script for the database schema. "
-        "Writes ALTER/CREATE statements to the specified output path.",
+        "Generate SQL DDL script for the database schema. Writes ALTER/CREATE statements to the specified output path.",
         OVERWRITE,
     ),
 }

@@ -91,10 +91,12 @@ class DocumentationSaveService:
             if not destination.is_file():
                 raise AccessMcpError(f"Documentation output destination is not a file: {output_path}")
             if not overwrite:
-                raise AccessMcpError(f"Documentation output already exists; explicit overwrite is required: {output_path}")
+                raise AccessMcpError(
+                    f"Documentation output already exists; explicit overwrite is required: {output_path}"
+                )
             if not expected_fingerprint:
                 raise AccessMcpError("Documentation overwrite requires an expected fingerprint.")
-            if self._fingerprint(destination) != expected_fingerprint:
+            if self.fingerprint(destination) != expected_fingerprint:
                 raise AccessMcpError("Documentation overwrite fingerprint is stale or does not match destination.")
         elif overwrite and expected_fingerprint is not None:
             raise AccessMcpError("Documentation overwrite fingerprint supplied for a destination that does not exist.")
@@ -119,7 +121,7 @@ class DocumentationSaveService:
             if not existed_at_check and now_exists:
                 raise AccessMcpError(f"Documentation destination appeared before write: {output_path}")
             if existed_at_check:
-                if not now_exists or self._fingerprint(destination) != expected_fingerprint:
+                if not now_exists or self.fingerprint(destination) != expected_fingerprint:
                     raise AccessMcpError("Documentation overwrite fingerprint changed before write.")
             Path(temporary_path).replace(destination)
             temporary_path = None
@@ -148,7 +150,8 @@ class DocumentationSaveService:
         )
 
     @staticmethod
-    def _fingerprint(path: Path) -> str:
+    def fingerprint(path: Path) -> str:
+        """Return the SHA-256 of *path*, shared with question-time approval."""
         digest = hashlib.sha256()
         with path.open("rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):

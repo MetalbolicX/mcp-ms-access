@@ -1,7 +1,8 @@
 # MCP Protocol Upgrades — Candidate Improvements
 
-Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C3 (confirmation prompt
-only), C4 (for `transfer_data`), D1, D2, F3 and the F1/F2 compatibility check (marked
+Status: candidate list. Applied so far: A1, A2, A3, A4, B1, B2, C1, C3 (confirmation
+prompt, migration input questions and documentation overwrite question), C4 (for
+`transfer_data`), D1, D2, F3 and the F1/F2 compatibility check (marked
 **Applied** below); C2 and C5 are documented **Not applicable** below; everything else is
 still a candidate.
 
@@ -20,7 +21,7 @@ protocol revisions `2025-11-25` and `2026-07-28`.
 | Prompts | 5, registered via `mcp.add_prompt(Prompt(...))`; all share the three icons (A3) | `mcp_tools/prompts.py` |
 | Resources | 3 read-only schema resource templates (`access://db/{path}/…`) in `core`/`full` (D1), with schema-change subscriptions (D2) and cache hints (F3); no static resources | `mcp_tools/resources.py`, `mcp_tools/_subscriptions.py`, `server.py` `build_server` |
 | Server metadata | `serverInfo.version` from package metadata, an `instructions` text (A1) and `serverInfo.icons` (A3) | `server.py` `build_server`, `icons.py` |
-| Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate's elicitation in a registration wrapper on both protocol paths (`resolve`/`Elicit`); no `list_changed` (C5 not applicable) | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py` |
+| Client interaction | one `Context` parameter (`transfer_data`) used for progress, plus the confirm gate and missing-input/overwrite questions in registration wrappers on both protocol paths (`resolve`/`Elicit`); no `list_changed` (C5 not applicable) | `mcp_tools/migration.py` `transfer_data`, `mcp_tools/_progress.py`, `mcp_tools/_elicitation.py`, `mcp_tools/_questions.py` |
 
 Protocol references: `2025-11-25` changelog (icons SEP-973, URL-mode elicitation
 SEP-1036, sampling-with-tools SEP-1577, experimental tasks SEP-1686, JSON Schema
@@ -168,9 +169,10 @@ documentation after an authentication error, which adds little over the existing
 advice. Revisit if the server gains an HTTP transport or an OAuth-based connection (for
 example Azure AD for SQL Server).
 
-### C3. Multi round-trip requests (MRTR, `2026-07-28`) — **Applied** (confirmation prompt only)
-Done in `mcp_tools/_elicitation.py` (`Resolve`/`Elicit`; see "MCP confirm gate and
-elicitation" in `docs/02-contracts.md`). SEP-2322 introduces `InputRequiredResult` /
+### C3. Multi round-trip requests (MRTR, `2026-07-28`) — **Applied** (confirmation, migration questions, overwrite question)
+Done in `mcp_tools/_elicitation.py` and `mcp_tools/_questions.py` (`Resolve`/`Elicit`; see
+"MCP confirm gate and elicitation" and "MCP input questions (C3 follow-ups)" in
+`docs/02-contracts.md`). SEP-2322 introduces `InputRequiredResult` /
 `inputRequests` so a server can pause a tool call and resume it after the client supplies
 input. The confirm gate now uses the SDK's `Resolve(fn)`/`Elicit(message, schema)`
 resolver on both protocols: on `2026-07-28` the call returns `InputRequiredResult` with
@@ -183,8 +185,31 @@ user"}` without calling the body; a client without elicitation capability still 
 today's confirm error. The 300 s deadline and single WARNING remain on the legacy path;
 on `2026-07-28` the client decides when to answer and the SDK seals `requestState`
 (600 s TTL), rejecting tampered or expired state. The full-profile `tools/list` digest is
-unchanged. Other C3 flows (the migration upload wizard and the documentation pipeline
-when a required field is missing) are not done.
+unchanged.
+
+C3 also covers the two follow-up flows (`odd/tasks/mrtr-questions.md` S1-S9):
+`upload_schema` and `transfer_data` ask for a missing `target_type` (fixed choice of the
+supported target types) and for a missing connection as a choice among saved profile names
+(the answer becomes `connection_ref`; only names are shown, never connection strings, and no
+profiles means today's `connection_string is required` error). `documentation_save` asks
+`Overwrite <path>? (current file SHA-256 <full hex>)` when the destination exists and no
+`overwrite` was supplied; it computes the destination SHA-256 for every question rendering
+and on approval saves with `overwrite=True` plus that fingerprint. On `2026-07-28` the
+fingerprint is part of the question message, so the SDK question digest pins it: a file
+changed between the question and the retry changes the question and the old approval is
+discarded and re-asked in a new `InputRequiredResult` round; a change after acceptance is
+refused by the save service as today. On `2025-11-25` the one request keeps the fingerprint
+locally and a change after the question is refused with today's stale-fingerprint error.
+The doc-write switch and allowed folders are checked before asking,
+so a call those checks would refuse never asks the overwrite question; decline, cancel,
+approve=false and unknown choice values return the same `Cancelled by the user` envelope
+without running the body, and missing capability, no request context or a failed legacy ask
+falls back to today's exact error without `MISSING_REQUIRED_CLIENT_CAPABILITY`. When a
+confirm prompt and these questions are both needed, `2026-07-28` batches the independent
+resolvers into one `InputRequiredResult` round and `2025-11-25` asks them one after another;
+one cancelled answer cancels the call. Every wrapper preserves all `Resolve` markers in the
+registered callable's own `__annotations__`, so the full-profile `tools/list` digest stays
+unchanged and no question parameter appears in any `inputSchema`.
 
 ### C4. Progress notifications — **Applied** (eight long-running tools)
 Done for `transfer_data` in `mcp_tools/migration.py` through one shared helper,

@@ -502,8 +502,8 @@ exception class name, or `timeout`), never an argument value; a client that mere
 the capability, and a decline or cancel, log nothing. On `2026-07-28` the resolver returns
 the SDK `Elicit` marker instead, so the client decides when to answer and no server-side
 deadline applies; the SDK's `RequestStateBoundary` seals `requestState` (600 s TTL) and
-rejects tampered or expired state. C3 is applied for this confirmation prompt only; other
-C3 flows (the migration upload wizard and documentation pipeline questions) are not done.
+rejects tampered or expired state. C3 also covers the migration input questions and the
+documentation overwrite question below.
 
 The wrapper carries the SDK `Resolve(...)` marker on its injected `ctx` parameter in the
 registered callable's own `__annotations__` (`mcp/server/mcpserver/resolve.py:210`; not
@@ -520,6 +520,53 @@ declined/cancelled, fallback (missing capability and failing legacy request), le
 deadline timeout, tampered/expired `requestState`, read-only, path-screening and
 message-redaction paths, and `transfer_data`'s progress notifications (C4) through the
 wrapper.
+
+### MCP input questions (C3 follow-ups)
+
+Three tools ask for a missing input instead of failing, through the same `Resolve`/`Elicit`
+mechanism as the confirm gate (`mcp_tools/_questions.py`; specs `odd/tasks/mrtr-questions.md`
+S1-S9). The question parameters are hidden resolved parameters: they never appear in any
+`inputSchema`, and the `full`-profile `tools/list` digest stays
+`14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e`. Module-level tool
+functions keep their declared signatures and `__annotations__`; the questions are declared
+with `with_questions` and wrapped at registration by `apply_questions`, and
+`attach_result_envelope`, `gate_confirm` and `notify_schema_change` preserve every
+`Resolve` marker in the registered callable's own annotations (`resolve.py:220`). The
+confirm gate's resolver excludes the other resolved parameters from its by-name arguments.
+
+| Tool | Missing input / condition | Question | Approved result |
+|---|---|---|---|
+| `upload_schema`, `transfer_data` | `target_type` absent or empty | choice among the supported target types (`postgres`, `mysql`, `sqlite`, `sqlserver`) | `params.target_type` is filled and the body runs once |
+| `upload_schema`, `transfer_data` | no `connection_string` and no `connection_ref` | choice among `credentials.list_profiles()` names only, listed in the message and enum | `params.connection_ref` is the chosen name; no connection string is asked for or shown; no profiles -> no question and today's `connection_string is required` error |
+| `documentation_save` | destination is an existing file, no `overwrite`, no `expected_fingerprint` | `Overwrite <path>? (current file SHA-256 <full hex>)` with a required boolean `approve` | `overwrite=True` and `expected_fingerprint` set to the destination SHA-256 computed for that question (`DocumentationSaveService.fingerprint`); the body saves once and a file changed since approval is refused with today's stale-fingerprint error |
+
+Choice answers publish a constrained `enum` string schema and are also validated server-side;
+an unknown value is treated as no approval. The overwrite question is skipped when the call
+would be refused anyway: `ACCESS_MCP_ALLOW_DOC_WRITE` disabled, destination outside the
+allowed folders, a database suffix, a non-file destination, or missing destination. Inputs
+already given (`target_type`/connection present, `overwrite=True`, `expected_fingerprint`
+given, destination missing) ask nothing. The overwrite question shows the destination path
+and its current full SHA-256; profile questions carry profile names only, never a connection
+string or other credential.
+
+Outcomes are S6's: decline, cancel, approve=false or an unknown choice returns exactly
+`{"success": false, "error": "Cancelled by the user"}` (`isError: true`) and the body never
+runs. A client without the form elicitation capability, no request context, or a failed or
+timed-out legacy ask (same 300 s `ELICITATION_TIMEOUT_SECONDS` deadline and single WARNING
+as the confirm gate) asks nothing (never `MISSING_REQUIRED_CLIENT_CAPABILITY`) and returns
+today's exact error. On `2025-11-25` questions are asked mid-call one after another; on
+`2026-07-28` the SDK batches independent resolvers (confirm plus questions) into one
+`InputRequiredResult` round, and one cancelled answer cancels the call. The overwrite
+question has no server-side cache: every round recomputes the current fingerprint and puts
+it in the question message, so the SDK's question digest (`resolve.py` `_render_request` and
+`_request_digest`) pins it. On `2026-07-28` a file changed between the question and the
+retry makes the question differ, so the SDK discards the old answer and re-asks in a new
+`InputRequiredResult` round (the stale approval can never apply to the new content); on
+`2025-11-25` the one request keeps that fingerprint in the resolver's local scope, and a
+file changed after the question is refused by the save service with today's
+stale-fingerprint error. Guard tests: `tests/unit/test_migration_questions.py` and
+`tests/unit/test_overwrite_question.py` drive both protocols through a real in-memory
+client.
 
 ## Credentials contract
 
