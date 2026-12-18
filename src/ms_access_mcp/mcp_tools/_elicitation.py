@@ -149,6 +149,9 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
     """
     if "confirm" not in inspect.signature(fn).parameters:
         return fn
+    # Keep every marker the tool's own wrapper declared; the confirm marker is added
+    # on the injected ``ctx`` parameter below.
+    inherited_markers = resolve_marker_annotations(fn)
     # A tool that already declares an injected context (``transfer_data``) must still
     # receive it, so the wrapper forwards the one the resolver sees.
     context_name = find_context_parameter(fn)
@@ -172,10 +175,15 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
         if "ctx" not in published_signature.parameters:
             parameters.append(Parameter("ctx", Parameter.KEYWORD_ONLY, default=None, annotation=Context | None))
         published_signature = published_signature.replace(parameters=parameters)
+    resolved_names = set(inherited_markers) | {context_name, "ctx"}
     argument_names = (
-        [parameter.name for parameter in published_signature.parameters.values() if parameter.name != "ctx"]
+        [
+            parameter.name
+            for parameter in published_signature.parameters.values()
+            if parameter.name not in resolved_names
+        ]
         if published_signature is not None
-        else [name for name in inspect.signature(fn).parameters if name not in {"ctx", context_name}]
+        else [name for name in inspect.signature(fn).parameters if name not in resolved_names]
     )
     resolver = _make_resolver(title, argument_names)
     approval_annotation = Annotated[
@@ -204,8 +212,11 @@ def gate_confirm(fn: Any, *, title: str) -> Any:
     if published_signature is not None:
         setattr(wrapper, "__signature__", published_signature)
     # The SDK reads the registered callable's own hints for both context injection and
-    # ``Resolve(...)`` discovery, so the marker lives on the wrapper itself.
-    wrapper.__annotations__ = {"ctx": approval_annotation}
+    # ``Resolve(...)`` discovery, so every marker lives on the wrapper itself: the
+    # confirm marker on ``ctx`` plus any marker the tool's own wrapper declared.
+    annotations = dict(inherited_markers)
+    annotations["ctx"] = approval_annotation
+    wrapper.__annotations__ = annotations
     return wrapper
 
 

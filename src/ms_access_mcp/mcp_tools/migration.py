@@ -6,12 +6,14 @@ No business logic in these wrappers — they delegate to MigrationUseCases.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult
 from pydantic import ValidationError
 
+from .. import credentials
 from ..application.migration import MigrationUseCases
 from ..models.migration import (
     ExtractSchemaParams,
@@ -21,7 +23,16 @@ from ..models.migration import (
 )
 from ..safety import allowed_dirs_from_env
 from ._progress import progress_callback
-from ._registry import ADDITIVE, DESTRUCTIVE, READ_ONLY, ToolRegistry, networked, register_tools
+from ._questions import choice_binding, with_questions
+from ._registry import (
+    ADDITIVE,
+    DESTRUCTIVE,
+    READ_ONLY,
+    ToolRegistry,
+    derive_title,
+    networked,
+    register_tools,
+)
 from ._session_registry import registry
 from .core import _result_to_dict, to_mcp_result
 
@@ -210,6 +221,96 @@ def get_migration_status(
     result = uc.get_migration_status(parsed.job_id)
     dict_result = _result_to_dict(result)
     return to_mcp_result(dict_result)
+
+
+# =============================================================================
+# Missing-input questions (S1-S3/S6-S8)
+# =============================================================================
+
+#: Authoritative target dialects (application/migration.py ``valid_targets``).
+_SUPPORTED_TARGET_TYPES: tuple[str, ...] = ("postgres", "mysql", "sqlite", "sqlserver")
+
+
+def _params_mapping(arguments: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Return the call's ``params`` mapping, or ``None`` when it is not a mapping."""
+    params = arguments.get("params")
+    if params is None:
+        return {}
+    if isinstance(params, Mapping):
+        return params
+    return None
+
+
+def _missing(mapping: Mapping[str, Any], key: str) -> bool:
+    """Return whether *key* is absent or empty, never treating a wrong type as missing."""
+    return key not in mapping or mapping[key] == ""
+
+
+def _target_type_binding(title: str) -> Any:
+    """Ask for a missing ``target_type`` from the supported target types (S2)."""
+
+    def _ask(arguments: Mapping[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+        params = _params_mapping(arguments)
+        if params is None or not _missing(params, "target_type"):
+            return None
+        choices = _SUPPORTED_TARGET_TYPES
+        message = f"{title}: choose a target database type ({', '.join(choices)})"
+        return message, choices
+
+    def _apply(arguments: dict[str, Any], value: str) -> None:
+        params = arguments.get("params")
+        updated = dict(params) if isinstance(params, Mapping) else {}
+        updated["target_type"] = value
+        arguments["params"] = updated
+
+    return choice_binding(
+        parameter="question_target_type",
+        field="target_type",
+        ask=_ask,
+        apply=_apply,
+    )
+
+
+def _connection_binding(title: str) -> Any:
+    """Ask for a missing connection from saved profile names only (S3)."""
+
+    def _ask(arguments: Mapping[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+        params = _params_mapping(arguments)
+        if params is None or not (_missing(params, "connection_string") and _missing(params, "connection_ref")):
+            return None
+        try:
+            names = tuple(credentials.list_profiles())
+        except Exception:
+            return None
+        if not names:
+            return None
+        message = f"{title}: choose a saved connection profile ({', '.join(names)})"
+        return message, names
+
+    def _apply(arguments: dict[str, Any], value: str) -> None:
+        params = arguments.get("params")
+        updated = dict(params) if isinstance(params, Mapping) else {}
+        updated["connection_ref"] = value
+        arguments["params"] = updated
+
+    return choice_binding(
+        parameter="question_connection_profile",
+        field="connection_ref",
+        ask=_ask,
+        apply=_apply,
+    )
+
+
+upload_schema = with_questions(
+    upload_schema,
+    [_target_type_binding(derive_title("upload_schema")), _connection_binding(derive_title("upload_schema"))],
+    name="upload_schema",
+)
+transfer_data = with_questions(
+    transfer_data,
+    [_target_type_binding(derive_title("transfer_data")), _connection_binding(derive_title("transfer_data"))],
+    name="transfer_data",
+)
 
 
 # =============================================================================

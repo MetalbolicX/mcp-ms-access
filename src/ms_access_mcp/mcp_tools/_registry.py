@@ -32,6 +32,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict
 
 from ._elicitation import gate_confirm, resolve_marker_annotations
+from ._questions import apply_questions
 from ._subscriptions import notify_schema_change
 
 ToolFn: TypeAlias = Callable[..., Any]
@@ -185,7 +186,8 @@ def register_tools(mcp: MCPServer, tools: ToolRegistry) -> None:
     signature the registry prepared.
     """
     for name, (fn, description, classification) in tools.items():
-        registered = attach_result_envelope(fn, name=name)
+        registered = apply_questions(fn, name=name)
+        registered = attach_result_envelope(registered, name=name)
         if classification != READ_ONLY:
             registered = gate_confirm(registered, title=derive_title(name))
             registered = notify_schema_change(registered, name=name)
