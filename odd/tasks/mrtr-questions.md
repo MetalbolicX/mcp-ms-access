@@ -45,7 +45,7 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
 | --- | --- | --- | --- |
 | T1 | S1-S3, S6-S8 | worker, test-first, one commit; native review (Risk: item 2, credential profile names shown to the client) | `5c1b4e8`, review-f9b93d531295fa99 approved |
 | T2 | S4-S8 | worker, test-first, one commit; native review (Risk: item 1, overwriting a file the user approved) | `9eabb56`, review-31607ef08d9c3fc3 approved |
-| T4 | S10 | worker (resumed), test-first, one commit; native review (Risk: item 1) | |
+| T4 | S10 | worker (resumed), test-first, one commit; native review (Risk: item 1) | `3aa71e6`, review-2f35fadefe3f125e approved |
 | T3 | S9 | docs with each task | `9eabb56` |
 
 ## Log
@@ -81,3 +81,10 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
   approval); SUGGESTION R1-overwrite-truthiness-parity (gate checks `overwrite is True`, the service
   checks truthiness; only reachable with non-boolean input outside the published schema).
 - L7 User decision on R1-overwrite-hash-disclosure: "Show a private code instead, then merge" -> S10, T4.
+- L8 T4: question shows `(file version <12 hex>)`, the first 48 bits of HMAC-SHA-256 over the file
+  fingerprint with a per-process random key; approval still saves with the server-computed fingerprint.
+  RED 6 failed (no version code), GREEN 31; parent full suite (own --basetemp) 3021 passed, 3 skipped;
+  ruff clean; pyright 0. Review-2f35fadefe3f125e approved. Advisory SUGGESTION
+  R1-residual-equality-oracle: within one run equal codes reveal byte-identical files (or a file reverted
+  to earlier content); narrower than the old full hash and needed so a changed file is re-asked. Merged
+  to main and pushed per the user.
