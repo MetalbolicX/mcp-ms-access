@@ -540,12 +540,14 @@ confirm gate's resolver excludes the other resolved parameters from its by-name 
 | `upload_schema`, `transfer_data` | no `connection_string` and no `connection_ref` | choice among `credentials.list_profiles()` names only, listed in the message and enum | `params.connection_ref` is the chosen name; no connection string is asked for or shown; no profiles -> no question and today's `connection_string is required` error |
 | `documentation_save` | destination is an existing file, no `overwrite`, no `expected_fingerprint` | `Overwrite <path>? (file version <12-hex code>)` with a required boolean `approve` | `overwrite=True` and `expected_fingerprint` set to the real destination SHA-256 computed for that question (`DocumentationSaveService.fingerprint`); the body saves once and a file changed since approval is refused with today's stale-fingerprint error |
 
-Choice answers publish a constrained `enum` string schema and are also validated server-side;
-an unknown value is treated as no approval. The overwrite question is skipped when the call
+Choice answers publish a constrained `enum` string schema, the answer model enforces the
+choices itself (a dynamic `Literal` field) and the resolver re-validates server-side; an
+unknown value is treated as no approval. The overwrite question is skipped when the call
 would be refused anyway: `ACCESS_MCP_ALLOW_DOC_WRITE` disabled, destination outside the
 allowed folders, a database suffix, a non-file destination, or missing destination. Inputs
-already given (`target_type`/connection present, `overwrite=True`, `expected_fingerprint`
-given, destination missing) ask nothing. The overwrite question shows the destination path
+already given (`target_type`/connection present, any truthy `overwrite` value the save
+service treats as overwrite set, `expected_fingerprint` given, destination missing) ask
+nothing. The overwrite question shows the destination path
 and a short private version code, never the file's content SHA-256: the code is the first
 12 hex chars of `HMAC-SHA-256(key, fingerprint)` with a random 32-byte key generated once at
 module load (`secrets.token_bytes(32)`), so it changes when the file changes but reveals no

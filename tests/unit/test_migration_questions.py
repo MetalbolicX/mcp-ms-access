@@ -17,10 +17,12 @@ from typing import Any
 import pytest
 from mcp.client import Client
 from mcp.types import INVALID_REQUEST, ElicitResult, ErrorData, InputRequiredResult
+from pydantic import ValidationError
 
 from ms_access_mcp import credentials
 from ms_access_mcp.application.migration import MigrationUseCases
 from ms_access_mcp.errors import Ok
+from ms_access_mcp.mcp_tools._questions import _choice_model
 from ms_access_mcp.server import build_server
 
 _MODES = ("legacy", "auto")
@@ -138,6 +140,15 @@ def _arguments(tool: str, params: dict[str, Any], *, confirm: bool | None = True
 # =============================================================================
 # S1/S2/S3: approve fills the missing input, the body runs once
 # =============================================================================
+
+
+class TestChoiceAnswerModel:
+    def test_answer_model_itself_rejects_a_value_outside_the_list(self):
+        model = _choice_model("target_type", TARGET_TYPES)
+
+        assert model.model_validate({"target_type": "sqlite"}).target_type == "sqlite"
+        with pytest.raises(ValidationError):
+            model.model_validate({"target_type": "oracle"})
 
 
 class TestApproveFillsTheInput:

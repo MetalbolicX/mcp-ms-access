@@ -22,6 +22,7 @@ import pytest
 from mcp.client import Client
 from mcp.types import INVALID_REQUEST, ElicitResult, ErrorData, InputRequiredResult
 
+from ms_access_mcp.mcp_tools.analysis import _overwrite_question_binding
 from ms_access_mcp.server import build_server
 
 _MODES = ("legacy", "auto")
@@ -319,6 +320,27 @@ class TestApproveOverwrites:
 
 
 class TestFallbacks:
+    def test_truthy_non_boolean_overwrite_is_already_given_and_asks_nothing(self, doc_env):
+        # The published schema types overwrite as boolean, so a non-boolean value can
+        # only be exercised directly through the question builder here; the save
+        # service treats any truthy value as overwrite set.
+        destination = _existing(doc_env)
+        binding = _overwrite_question_binding()
+
+        for overwrite in (1, "yes", ["x"]):
+            question = binding.build(
+                None,  # type: ignore[arg-type] - build does not read the context
+                {"output_path": str(destination), "overwrite": overwrite, "expected_fingerprint": None},
+            )
+            assert question is None
+        assert (
+            binding.build(
+                None,  # type: ignore[arg-type]
+                {"output_path": str(destination), "overwrite": 0, "expected_fingerprint": None},
+            )
+            is not None
+        )
+
     @pytest.mark.parametrize("mode", _MODES)
     def test_no_capability_returns_todays_overwrite_error(self, mode, doc_env):
         destination = _existing(doc_env)

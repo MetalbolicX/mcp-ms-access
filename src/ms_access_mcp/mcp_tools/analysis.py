@@ -343,7 +343,7 @@ def _overwrite_question_binding() -> QuestionBinding:
         output_path = arguments.get("output_path")
         if not isinstance(output_path, str) or not output_path:
             return None
-        if arguments.get("overwrite") is True:
+        if arguments.get("overwrite"):
             return None
         if arguments.get("expected_fingerprint") is not None:
             return None

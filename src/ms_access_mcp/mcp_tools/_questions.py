@@ -24,7 +24,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from inspect import Parameter, Signature
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, get_args, get_origin
 
 import anyio
 from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation
@@ -32,7 +32,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.server.mcpserver.utilities.context_injection import find_context_parameter
 from mcp_types.version import is_version_at_least
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, create_model
 
 from ._elicitation import (
     ELICITATION_TIMEOUT_SECONDS,
@@ -93,27 +93,53 @@ class QuestionBinding:
 
 
 def _choice_model(field: str, choices: Sequence[str]) -> type[BaseModel]:
-    """Return a one-field answer model whose JSON Schema carries a fixed enum."""
+    """Return a one-field answer model that enforces *choices* and renders a string enum."""
+    values = tuple(choices)
     fields: dict[str, Any] = {
-        field: (str, Field(..., json_schema_extra={"enum": list(choices)})),
+        field: (Literal[values], ...),
     }
     return create_model("ChoiceAnswer", **fields)
 
 
-def _allowed_choices(data: Any, field: str) -> tuple[str, ...]:
-    """Read the fixed choice list embedded in the answer model's field metadata."""
-    model = type(data)
+def _choices_from_model(model: type[BaseModel], field: str) -> tuple[str, ...]:
+    """Read the fixed choice list from the answer model's Literal field."""
     model_fields = getattr(model, "model_fields", {})
     field_info = model_fields.get(field)
     if field_info is None:
         return ()
-    extra = field_info.json_schema_extra
-    if not isinstance(extra, Mapping):
+    annotation = field_info.annotation
+    if get_origin(annotation) is not Literal:
         return ()
-    values = extra.get("enum")
-    if not isinstance(values, (list, tuple)):
-        return ()
-    return tuple(str(value) for value in values)
+    return tuple(str(value) for value in get_args(annotation))
+
+
+def _allowed_choices(data: Any, field: str) -> tuple[str, ...]:
+    """Read the fixed choice list enforced by the answer model."""
+    return _choices_from_model(type(data), field)
+
+
+def _has_invalid_choice(context: Context, question: Question) -> bool:
+    """Detect an invalid retry answer before the SDK rejects it as a protocol error.
+
+    The answer model enforces the enum itself, so the SDK would raise a ToolError on
+    an unknown value. Returning the shared cancellation sentinel keeps the established
+    unknown-answer-is-no-approval behavior on ``2026-07-28`` as well.
+    """
+    allowed = _choices_from_model(question.schema, question.field)
+    if not allowed:
+        return False
+    responses = getattr(context, "input_responses", None)
+    if not isinstance(responses, Mapping):
+        return False
+    for answer in responses.values():
+        if getattr(answer, "action", None) != "accept":
+            continue
+        content = getattr(answer, "content", None)
+        if isinstance(content, Mapping) and question.field in content:
+            value = content[question.field]
+            if not isinstance(value, str) or value not in allowed:
+                return True
+    return False
 
 
 def choice_binding(
@@ -201,12 +227,16 @@ def _make_resolver(binding: QuestionBinding, argument_names: Sequence[str], titl
         if question is None:
             return _SKIPPED
         if _uses_input_required(context.protocol_version):
+            if _has_invalid_choice(context, question):
+                return _CANCELLED
             return Elicit(question.message, question.schema)
         try:
             result = await _elicit_under_deadline(context, question)
         except TimeoutError:
             _log.warning("question gate could not ask for %r: timeout", title)
             return _SKIPPED
+        except ValueError:
+            return _CANCELLED
         except Exception as exc:
             _log.warning("question gate could not ask for %r: %s", title, type(exc).__name__)
             return _SKIPPED
