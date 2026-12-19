@@ -1,10 +1,11 @@
-"""S4-S8: ``documentation_save`` asks before overwriting on both protocols.
+"""S4-S8, S10: ``documentation_save`` asks before overwriting on both protocols.
 
-Spec: ``odd/tasks/mrtr-questions.md`` (T2). Every test drives a real in-memory
+Spec: ``odd/tasks/mrtr-questions.md`` (T2/T4). Every test drives a real in-memory
 ``mcp.client.Client`` against ``build_server("analysis")`` with a temporary
 destination and the operator doc-write switch set, so no real database or driver
-runs. The overwrite question computes the destination SHA-256 at question time and
-approval saves with ``overwrite=True`` plus that fingerprint.
+runs. The overwrite question shows a private HMAC code for the current file version,
+while approval saves with ``overwrite=True`` plus the server's real question-time
+SHA-256 fingerprint.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,8 @@ from ms_access_mcp.server import build_server
 _MODES = ("legacy", "auto")
 CANCELLED: dict[str, Any] = {"success": False, "error": "Cancelled by the user"}
 FULL_PROFILE_TOOLS_DIGEST = "14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e"
+_VERSION_CODE_RE = re.compile(r"^Overwrite .*\? \(file version ([0-9a-f]{12})\)$")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 NEW_TEXT = "# New report\n"
 NEW_REPORT = {
     "schema": "access.documentation.report/1",
@@ -108,6 +112,13 @@ def _envelope(result: Any) -> dict[str, Any]:
     return json.loads(result.content[0].text)
 
 
+def _version_code(message: str) -> str:
+    """Return the 12-hex private version code from an overwrite question."""
+    match = _VERSION_CODE_RE.match(message)
+    assert match is not None, message
+    return match.group(1)
+
+
 @pytest.fixture
 def doc_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("ACCESS_MCP_ALLOW_DOC_WRITE", "1")
@@ -137,13 +148,38 @@ class TestApproveOverwrites:
 
         assert len(elicitor.requests) == 1
         message, schema = elicitor.requests[0]
-        assert message == f"Overwrite {destination}? (current file SHA-256 {fingerprint})"
+        code = _version_code(message)
+        assert len(code) == 12
+        assert message == f"Overwrite {destination}? (file version {code})"
+        assert fingerprint not in message
+        assert fingerprint not in json.dumps([message, schema])
+        assert _SHA256_RE.search(message) is None
         assert schema["required"] == ["approve"]
         assert schema["properties"]["approve"]["type"] == "boolean"
         assert result.is_error is False
         assert _envelope(result)["success"] is True
         assert destination.read_text(encoding="utf-8") == NEW_TEXT
         assert _envelope(result)["data"]["sha256"] == hashlib.sha256(NEW_TEXT.encode("utf-8")).hexdigest()
+
+    def test_same_file_gives_the_same_code_within_one_server_run(self, doc_env):
+        destination = _existing(doc_env)
+        arguments = _arguments(destination)
+
+        async def scenario() -> tuple[str, str]:
+            client = Client(build_server("analysis"), mode="auto", elicitation_callback=_Elicitor())
+            async with client as connected:
+                first = await connected.session.call_tool("documentation_save", arguments, allow_input_required=True)
+                second = await connected.session.call_tool("documentation_save", arguments, allow_input_required=True)
+                assert isinstance(first, InputRequiredResult)
+                assert isinstance(second, InputRequiredResult)
+                first_message = next(iter(first.input_requests.values())).params.message
+                second_message = next(iter(second.input_requests.values())).params.message
+                return first_message, second_message
+
+        first_message, second_message = asyncio.run(scenario())
+
+        assert first_message == second_message
+        assert _version_code(first_message) == _version_code(second_message)
 
     @pytest.mark.parametrize("mode", _MODES)
     def test_file_changed_after_the_question_is_refused(self, mode, doc_env):
@@ -173,25 +209,31 @@ class TestApproveOverwrites:
                     assert isinstance(first, InputRequiredResult)
                     assert len(first.input_requests) == 1
                     request = next(iter(first.input_requests.values()))
-                    assert old_fingerprint in request.params.message
+                    old_code = _version_code(request.params.message)
+                    assert old_fingerprint not in request.params.message
+                    assert _SHA256_RE.search(request.params.message) is None
                     destination.write_text(changed, encoding="utf-8")
                     responses = {
                         key: ElicitResult(action="accept", content={"approve": True}) for key in first.input_requests
                     }
-                    return await connected.session.call_tool(
-                        "documentation_save",
-                        arguments,
-                        input_responses=responses,
-                        request_state=first.request_state,
-                        allow_input_required=True,
+                    return (
+                        await connected.session.call_tool(
+                            "documentation_save",
+                            arguments,
+                            input_responses=responses,
+                            request_state=first.request_state,
+                            allow_input_required=True,
+                        ),
+                        old_code,
                     )
 
-            result = asyncio.run(scenario())
+            result, old_code = asyncio.run(scenario())
             new_fingerprint = hashlib.sha256(destination.read_bytes()).hexdigest()
             assert isinstance(result, InputRequiredResult)
             reasked = next(iter(result.input_requests.values()))
-            assert new_fingerprint in reasked.params.message
-            assert old_fingerprint not in reasked.params.message
+            assert new_fingerprint not in reasked.params.message
+            assert _SHA256_RE.search(reasked.params.message) is None
+            assert _version_code(reasked.params.message) != old_code
         assert destination.read_text(encoding="utf-8") == "changed\n"
 
     def test_modern_overlapping_calls_do_not_swap_fingerprints(self, doc_env):
@@ -206,7 +248,8 @@ class TestApproveOverwrites:
                 first_a = await connected.session.call_tool("documentation_save", arguments, allow_input_required=True)
                 assert isinstance(first_a, InputRequiredResult)
                 request_a = next(iter(first_a.input_requests.values()))
-                assert old_fingerprint in request_a.params.message
+                code_a = _version_code(request_a.params.message)
+                assert old_fingerprint not in request_a.params.message
 
                 destination.write_text(changed, encoding="utf-8")
                 changed_fingerprint = hashlib.sha256(destination.read_bytes()).hexdigest()
@@ -214,7 +257,9 @@ class TestApproveOverwrites:
                 first_b = await connected.session.call_tool("documentation_save", arguments, allow_input_required=True)
                 assert isinstance(first_b, InputRequiredResult)
                 request_b = next(iter(first_b.input_requests.values()))
-                assert changed_fingerprint in request_b.params.message
+                code_b = _version_code(request_b.params.message)
+                assert changed_fingerprint not in request_b.params.message
+                assert code_b != code_a
 
                 stale_a = await connected.session.call_tool(
                     "documentation_save",
@@ -228,8 +273,9 @@ class TestApproveOverwrites:
                 assert destination.read_text(encoding="utf-8") == changed
                 assert isinstance(stale_a, InputRequiredResult)
                 reasked = next(iter(stale_a.input_requests.values()))
-                assert changed_fingerprint in reasked.params.message
-                assert old_fingerprint not in reasked.params.message
+                assert changed_fingerprint not in reasked.params.message
+                assert _version_code(reasked.params.message) == code_b
+                assert code_a != code_b
 
                 resumed_b = await connected.session.call_tool(
                     "documentation_save",
@@ -422,9 +468,7 @@ class TestCombinedWithConfirm:
                 assert isinstance(first, InputRequiredResult)
                 assert len(first.input_requests) == 2
                 messages = {request.params.message for request in first.input_requests.values()}
-                assert any(
-                    message.startswith(f"Overwrite {destination}? (current file SHA-256 ") for message in messages
-                )
+                assert any(message.startswith(f"Overwrite {destination}? (file version ") for message in messages)
                 assert any(message.startswith("Approve Documentation Save?") for message in messages)
                 responses = {
                     key: ElicitResult(action="accept", content={"approve": True}) for key in first.input_requests

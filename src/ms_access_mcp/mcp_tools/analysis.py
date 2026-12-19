@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import secrets
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from contextvars import ContextVar
@@ -311,6 +314,17 @@ def documentation_save(
 #: Matches ``application/documentation_save.py``'s rejected database suffixes.
 _DATABASE_SUFFIXES = frozenset({".mdb", ".accdb", ".accde", ".mdw", ".mde"})
 
+#: Random per-process key: the overwrite question shows a private version code instead
+#: of the file's content fingerprint, and codes are not comparable across runs (S10).
+_OVERWRITE_CODE_KEY = secrets.token_bytes(32)
+_OVERWRITE_CODE_HEX_CHARS = 12
+
+
+def _overwrite_version_code(fingerprint: str) -> str:
+    """Return the short private code shown for the question-time file fingerprint."""
+    digest = hmac.new(_OVERWRITE_CODE_KEY, fingerprint.encode("ascii"), hashlib.sha256).hexdigest()
+    return digest[:_OVERWRITE_CODE_HEX_CHARS]
+
 
 def _overwrite_answer_model(fingerprint: str) -> type[BaseModel]:
     """Model the overwrite answer, carrying the round's question-time fingerprint."""
@@ -347,11 +361,11 @@ def _overwrite_question_binding() -> QuestionBinding:
             fingerprint = DocumentationSaveService.fingerprint(destination)
         except OSError:
             return None
-        # The fingerprint is part of the question rendering, so the SDK's question
-        # digest pins it: a changed file yields a different question and the old
-        # approval is discarded instead of being applied to the new content (S5).
+        # The private version code is part of the question rendering, so the SDK's
+        # question digest pins it: a changed file yields a different code and question,
+        # and the old approval is discarded instead of applied to the new content (S5).
         return Question(
-            message=f"Overwrite {output_path}? (current file SHA-256 {fingerprint})",
+            message=f"Overwrite {output_path}? (file version {_overwrite_version_code(fingerprint)})",
             schema=_overwrite_answer_model(fingerprint),
             field="approve",
         )

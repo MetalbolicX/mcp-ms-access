@@ -538,7 +538,7 @@ confirm gate's resolver excludes the other resolved parameters from its by-name 
 |---|---|---|---|
 | `upload_schema`, `transfer_data` | `target_type` absent or empty | choice among the supported target types (`postgres`, `mysql`, `sqlite`, `sqlserver`) | `params.target_type` is filled and the body runs once |
 | `upload_schema`, `transfer_data` | no `connection_string` and no `connection_ref` | choice among `credentials.list_profiles()` names only, listed in the message and enum | `params.connection_ref` is the chosen name; no connection string is asked for or shown; no profiles -> no question and today's `connection_string is required` error |
-| `documentation_save` | destination is an existing file, no `overwrite`, no `expected_fingerprint` | `Overwrite <path>? (current file SHA-256 <full hex>)` with a required boolean `approve` | `overwrite=True` and `expected_fingerprint` set to the destination SHA-256 computed for that question (`DocumentationSaveService.fingerprint`); the body saves once and a file changed since approval is refused with today's stale-fingerprint error |
+| `documentation_save` | destination is an existing file, no `overwrite`, no `expected_fingerprint` | `Overwrite <path>? (file version <12-hex code>)` with a required boolean `approve` | `overwrite=True` and `expected_fingerprint` set to the real destination SHA-256 computed for that question (`DocumentationSaveService.fingerprint`); the body saves once and a file changed since approval is refused with today's stale-fingerprint error |
 
 Choice answers publish a constrained `enum` string schema and are also validated server-side;
 an unknown value is treated as no approval. The overwrite question is skipped when the call
@@ -546,8 +546,11 @@ would be refused anyway: `ACCESS_MCP_ALLOW_DOC_WRITE` disabled, destination outs
 allowed folders, a database suffix, a non-file destination, or missing destination. Inputs
 already given (`target_type`/connection present, `overwrite=True`, `expected_fingerprint`
 given, destination missing) ask nothing. The overwrite question shows the destination path
-and its current full SHA-256; profile questions carry profile names only, never a connection
-string or other credential.
+and a short private version code, never the file's content SHA-256: the code is the first
+12 hex chars of `HMAC-SHA-256(key, fingerprint)` with a random 32-byte key generated once at
+module load (`secrets.token_bytes(32)`), so it changes when the file changes but reveals no
+content hash and cannot be compared across runs. Profile questions carry profile names
+only, never a connection string or other credential.
 
 Outcomes are S6's: decline, cancel, approve=false or an unknown choice returns exactly
 `{"success": false, "error": "Cancelled by the user"}` (`isError: true`) and the body never
@@ -558,15 +561,16 @@ today's exact error. On `2025-11-25` questions are asked mid-call one after anot
 `2026-07-28` the SDK batches independent resolvers (confirm plus questions) into one
 `InputRequiredResult` round, and one cancelled answer cancels the call. The overwrite
 question has no server-side cache: every round recomputes the current fingerprint and puts
-it in the question message, so the SDK's question digest (`resolve.py` `_render_request` and
-`_request_digest`) pins it. On `2026-07-28` a file changed between the question and the
-retry makes the question differ, so the SDK discards the old answer and re-asks in a new
-`InputRequiredResult` round (the stale approval can never apply to the new content); on
-`2025-11-25` the one request keeps that fingerprint in the resolver's local scope, and a
-file changed after the question is refused by the save service with today's
-stale-fingerprint error. Guard tests: `tests/unit/test_migration_questions.py` and
-`tests/unit/test_overwrite_question.py` drive both protocols through a real in-memory
-client.
+its private version code in the question message, so the SDK's question digest
+(`resolve.py` `_render_request` and `_request_digest`) pins it. On `2026-07-28` a file
+changed between the question and the retry makes the question differ, so the SDK discards
+the old answer and re-asks in a new `InputRequiredResult` round (the stale approval can
+never apply to the new content); on `2025-11-25` the one request keeps that fingerprint in
+the resolver's local scope, and a file changed after the question is refused by the save
+service with today's stale-fingerprint error. Approval always saves with the real
+fingerprint the server computed in that round, never a value taken from the client. Guard
+tests: `tests/unit/test_migration_questions.py` and `tests/unit/test_overwrite_question.py`
+drive both protocols through a real in-memory client.
 
 ## Credentials contract
 
