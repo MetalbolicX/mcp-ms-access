@@ -1,0 +1,35 @@
+# ODD Feature: Release 0.4.0
+
+Prepare the 0.4.0 release candidate: version bump, changelog, qualification report.
+Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
+
+## Specs
+
+- S1 (user: "Prepare the 0.4.0 release (recommended)"): the package version is `0.4.0` everywhere it is
+  stated: `pyproject.toml`, the CLI `--version` text (`src/ms_access_mcp/cli.py:2414`, today a hard-coded
+  `ms-access-mcp 0.3.0`) and its test (`tests/unit/test_cli_basic.py:45`), and the project entry in
+  `uv.lock` if it records the version. `serverInfo.version` already comes from package metadata.
+- S2: `CHANGELOG.md` (new) with a `0.4.0` section covering the commits since `v0.3.0`, grouped as Added /
+  Changed / Fixed / Security, written for users of the server (what they see or must do), not commit by
+  commit; it names the dependency upgrade (MCP SDK 1.30 -> 2.3) and anything a user must change. The
+  user approves the text before release.
+- S3: `docs/release/0.4.0-report.md` following the 0.3.0 report's gate matrix (G1-G13). Gates runnable
+  here are run and recorded with evidence; gates that need Microsoft Access, an installed tool or a real
+  MCP client are marked PENDING (operator) with the exact command from the 0.3.0 report. Nothing is
+  marked GREEN without observed evidence.
+- S4: no push, tag or publish; the user decides those after the operator gates.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| --- | --- | --- | --- |
+| T1 | S1-S3 | worker, one commit per deliverable (version bump, changelog, report) | |
+| T2 | S2, S4 | user approves changelog; operator gates; user decides tag/push | |
+
+## Log
+
+- L1 User request: "So, what is next?" then chose "Prepare the 0.4.0 release (recommended)".
+- L2 Evidence: 86 commits since `v0.3.0`; version literals at `pyproject.toml:3`, `cli.py:2414`,
+  `test_cli_basic.py:45`; previous reports `docs/release/0.1.0..0.3.0-report.md`; Access COM integration
+  tests cannot run in the agent sandbox (segfault), so G5-G7, G9-G11 need the operator.
+- Risk: item 5 (release).
