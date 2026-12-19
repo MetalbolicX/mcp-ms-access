@@ -32,6 +32,12 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
   `14c50dbdaa13598e84686ed88827a683428011a102aad073c247af3497b0160e`; no question parameter appears in any
   `inputSchema`.
 - S9: docs: `docs/02-contracts.md`, `docs/mcp-protocol-upgrades.md` (C3 now covers these flows).
+- S10 (review R1-overwrite-hash-disclosure, user: "Show a private code instead, then merge"): the
+  overwrite question no longer shows the file's SHA-256. It shows a short code derived from the
+  fingerprint with a secret key generated once per server run (HMAC-SHA-256), so the code changes when
+  the file changes (the SDK still re-asks) but reveals nothing about the file's content and cannot be
+  compared across runs. Approval still saves with the real fingerprint, recomputed and checked by the
+  server, never taken from the client.
 
 ## Tasks
 
@@ -39,6 +45,7 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
 | --- | --- | --- | --- |
 | T1 | S1-S3, S6-S8 | worker, test-first, one commit; native review (Risk: item 2, credential profile names shown to the client) | `5c1b4e8`, review-f9b93d531295fa99 approved |
 | T2 | S4-S8 | worker, test-first, one commit; native review (Risk: item 1, overwriting a file the user approved) | `9eabb56`, review-31607ef08d9c3fc3 approved |
+| T4 | S10 | worker (resumed), test-first, one commit; native review (Risk: item 1) | |
 | T3 | S9 | docs with each task | `9eabb56` |
 
 ## Log
@@ -73,3 +80,4 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
   question shows the full SHA-256 of any existing file in the allowed doc-write folders before
   approval); SUGGESTION R1-overwrite-truthiness-parity (gate checks `overwrite is True`, the service
   checks truthiness; only reachable with non-boolean input outside the published schema).
+- L7 User decision on R1-overwrite-hash-disclosure: "Show a private code instead, then merge" -> S10, T4.
