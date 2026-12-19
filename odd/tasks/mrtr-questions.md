@@ -37,9 +37,9 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S3, S6-S8 | worker, test-first, one commit; native review (Risk: item 2, credential profile names shown to the client) | |
-| T2 | S4-S8 | worker, test-first, one commit; native review (Risk: item 1, overwriting a file the user approved) | |
-| T3 | S9 | docs with each task | |
+| T1 | S1-S3, S6-S8 | worker, test-first, one commit; native review (Risk: item 2, credential profile names shown to the client) | `5c1b4e8`, review-f9b93d531295fa99 approved |
+| T2 | S4-S8 | worker, test-first, one commit; native review (Risk: item 1, overwriting a file the user approved) | `9eabb56`, review-31607ef08d9c3fc3 approved |
+| T3 | S9 | docs with each task | `9eabb56` |
 
 ## Log
 
@@ -51,3 +51,25 @@ Branch `feat/mrtr-questions` from main `ba8a67c`.
 - L3 Evidence: overwrite errors `application/documentation_save.py:93-96` (`overwrite`,
   `expected_fingerprint`); `credentials.list_profiles()` at `credentials.py:496`; confirm gate on
   `Resolve`/`Elicit` in `mcp_tools/_elicitation.py` (feature `odd/tasks/mrtr-confirm.md`).
+- L4 Evidence (worker + parent): shared helper `mcp_tools/_questions.py` (`with_questions` declares
+  bindings, `apply_questions` adds hidden `Resolve` params at registration); `gate_confirm` now merges
+  every inherited marker. Choices are enum string fields, re-validated server-side (unknown -> cancelled).
+  Resolver order `question_target_type`, `question_connection_profile`, `ctx` (and `question_overwrite`,
+  `ctx`): one `InputRequiredResult` round on `2026-07-28`, one after another on `2025-11-25`. T1 RED 30
+  failed (`assert [] == ['target_type']`), GREEN 41; T2 RED 18 failed (`assert 0 == 1`), GREEN 29.
+- L5 Parent finding before commit: the first T2 kept question-time fingerprints in a process-wide dict
+  keyed by path, so overlapping calls on one path could swap fingerprints and overwrite a file changed
+  after the approved question (breaks S5). Fixed statelessly: the question message carries the current
+  file SHA-256, and the SDK discards an answer whose rendered question changed (`resolve.py:743-749`
+  `_request_digest`, `resolve.py:605-613`), so a changed file is re-asked. Overlap test RED then GREEN
+  (30 passed). Parent full suite (own --basetemp) 3020 passed, 3 skipped at `9eabb56`; `5c1b4e8` alone
+  2990 passed, 3 skipped in a detached worktree with its own `src` on PYTHONPATH (checked by import
+  path; the shared venv imports the main checkout otherwise); ruff clean; pyright 0.
+- L6 Reviews: T1 `5c1b4e8` review-f9b93d531295fa99 approved (first attempt cancelled by an interruption
+  before START; no lineage lost). Advisories: SUGGESTION R1-enum-metadata-only (enum lives in schema
+  metadata; server re-validation is what rejects bad answers; a `Literal` field would not depend on it);
+  SUGGESTION R1-profile-names-disclosure (profile names reach any eliciting client, accepted per S3).
+  T2 `9eabb56` review-31607ef08d9c3fc3 approved. Advisories: WARNING R1-overwrite-hash-disclosure (the
+  question shows the full SHA-256 of any existing file in the allowed doc-write folders before
+  approval); SUGGESTION R1-overwrite-truthiness-parity (gate checks `overwrite is True`, the service
+  checks truthiness; only reachable with non-boolean input outside the published schema).
