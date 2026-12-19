@@ -23,7 +23,7 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S3 | worker, one commit per deliverable (version bump, changelog, report) | |
+| T1 | S1-S3 | worker, one commit per deliverable (version bump, changelog, report) | `c544629`, `74654c9`, `e697e88`; review-fbb4836d699b8887 approved |
 | T2 | S2, S4 | user approves changelog; operator gates; user decides tag/push | |
 
 ## Log
@@ -33,3 +33,11 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
   `test_cli_basic.py:45`; previous reports `docs/release/0.1.0..0.3.0-report.md`; Access COM integration
   tests cannot run in the agent sandbox (segfault), so G5-G7, G9-G11 need the operator.
 - Risk: item 5 (release).
+- L3 T1 (worker): RED `assert 'ms-access-mcp 0.4.0' in 'ms-access-mcp 0.3.0'`, GREEN; `uv.lock` project
+  version line updated only. `.venv` metadata still says 0.3.0 until `uv sync` (serverInfo.version reads
+  metadata). Gates here: G2 lint/types green (pre-existing `ruff format` drift in `cli.py`), G3 3023
+  passed / 3 skipped, G12 core 21 / full 131 PASS, G13 119 passed; G1, G4-G11 pending operator. Parent
+  spot-checked changelog claims (discard tool name, resultType, ODBC readonly, progressToken).
+- L4 Native review (readability, escalated item 5): review-fbb4836d699b8887 approved. WARNING R2-001
+  G2 labeled GREEN despite the format drift -> label reworded. SUGGESTION R2-002 CLI `--version` is
+  hard-coded (derive from package metadata like serverInfo.version) -> not done, release scope.
