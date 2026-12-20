@@ -24,7 +24,7 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
 | T1 | S1-S3 | worker, one commit per deliverable (version bump, changelog, report) | `c544629`, `74654c9`, `e697e88`; review-fbb4836d699b8887 approved |
-| T2 | S2, S4 | user approves changelog; operator gates; user decides tag/push | |
+| T2 | S2, S4 | user approves changelog; operator gates; user decides tag/push | changelog approved; gates `4ea7fb3`; merged to main, not tagged or pushed |
 
 ## Log
 
@@ -52,3 +52,5 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
   fixed list of 20 core tools by name (21 total); 9 documentation/export integration files are opt-in
   (`ACCESS_DOCUMENTATION_FIXTURES_TEST=1`) and were not run, as in 0.3.0 - both noted in the report.
   Verdict GREEN for the release candidate.
+- L7 User: "1. Approve and merge to main" -> CHANGELOG.md approved as written; release/0.4.0 merged into
+  main locally. No tag and no push (not requested).
