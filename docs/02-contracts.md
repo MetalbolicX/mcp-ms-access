@@ -585,9 +585,12 @@ drive both protocols through a real in-memory client.
 - **Error sanitization.** `upload_schema` per-table reasons and `transfer_data`
   errors keep the driver error text, with password tokens removed and
   connection identity values (`UID`, `User`, `User ID`, `Username`, `Server`,
-  `Host`, `Data Source`, `Database`, `DBQ`, `Initial Catalog`, `Port`, and
-  URL-DSN userinfo/host/database) replaced with `***`
-  (`application/migration.py`).
+  `Servername`, `Host`, `Data Source`/`DataSource`, `Database`, `DBQ`,
+  `Initial Catalog`, `DSN`, `FileDSN`, `Address`, `Addr`, `WSID`, `Port`, and
+  the rest of a `postgres(ql)`, `mysql`, `mariadb`, `sqlserver`, `mssql` or
+  `sqlite` URL, including a driver suffix such as `postgresql+psycopg2://`)
+  replaced with `***` (`application/migration.py`). Other URL schemes are not
+  recognized.
 
 ## Credentials contract
 

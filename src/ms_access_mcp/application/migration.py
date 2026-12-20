@@ -147,7 +147,10 @@ def list_jobs() -> list[MigrationJob]:
 # Sanitizer
 # =============================================================================
 
-_IDENTITY_KEYS = r"(?:User\s+ID|Data\s+Source|Initial\s+Catalog|Username|Server|Host|Database|DBQ|Port|UID|User)"
+_IDENTITY_KEYS = (
+    r"(?:User\s+ID|Data\s*Source|Initial\s+Catalog|Username|Servername|Server|Host|Database|DBQ|"
+    r"FileDSN|DSN|Address|Addr|WSID|Port|UID|User)"
+)
 _IDENTITY_SEMICOLON_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])({_IDENTITY_KEYS})\s*=\s*(\{{[^}}]*\}}|\"[^\"]*\"|'[^']*'|[^;]*)(?=;)"
 )
@@ -155,7 +158,8 @@ _IDENTITY_TOKEN_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_])({_IDENTITY_KEYS})\s*=\s*(\{{[^}}]*\}}|\"[^\"]*\"|'[^']*'|[^\s;,)\]}}]+)"
 )
 _URL_DSN_RE = re.compile(
-    r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|sqlserver|mssql(?:\+pyodbc)?|sqlite)://)[^\s'\"<>(),;]+"
+    # A SQLAlchemy-style driver suffix (``postgresql+psycopg2://``) is part of the scheme.
+    r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|sqlserver|mssql|sqlite)(?:\+[A-Za-z0-9_]+)?://)[^\s'\"<>(),;]+"
 )
 
 

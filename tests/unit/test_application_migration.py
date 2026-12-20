@@ -568,6 +568,54 @@ class TestUploadSchemaFailureReasons:
         ):
             assert secret not in result.message
 
+    def test_upload_schema_reason_strips_driver_suffixed_urls_and_more_identity_keys(self, monkeypatch):
+        """Review advisories on S7: driver-suffixed URL DSNs and further ODBC identity keys."""
+
+        class FailingConnector:
+            connected = False
+
+            def table_exists(self, _table: str) -> bool:
+                return False
+
+            def create_table(self, _ddl: str) -> None:
+                raise RuntimeError(
+                    "create failed via postgresql+psycopg2://u1:p1@h1.example:5432/d1, "
+                    "mysql+pymysql://u2:p2@h2.example/d2, mssql+pyodbc://u3:p3@h3.example/d3, "
+                    "sqlite+pysqlite:///C:/private/db4.sqlite; then "
+                    "DSN=dsn5;FileDSN=C:/private/file6.dsn;DataSource=src7;Servername=srv8;"
+                    "Address=addr9;Addr=addr10;WSID=ws11;rest"
+                )
+
+            def insert_batch(self, _table: str, _columns: list[str], _rows: list[tuple]) -> int:
+                return 0
+
+            def rollback_table(self, _table: str) -> None:
+                pass
+
+            def disconnect(self) -> None:
+                pass
+
+            def count_rows(self, _table: str) -> int:
+                return 0
+
+        schema = ExtractedSchema(source="source.accdb", tables=[self._table("Orders")])
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_args: Ok(data=FailingConnector()))
+
+        result = use_cases.upload_schema("sqlite", "fake-connection", schema.model_dump(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "create failed via" in result.message
+        assert "postgresql+psycopg2://***" in result.message
+        for secret in (
+            "u1", "p1", "h1.example", "d1",
+            "u2", "p2", "h2.example", "d2",
+            "u3", "p3", "h3.example", "d3",
+            "private", "db4",
+            "dsn5", "file6", "src7", "srv8", "addr9", "addr10", "ws11",
+        ):
+            assert secret not in result.message, secret
+
     def test_upload_schema_reason_strips_url_dsn_identity_and_keeps_text(self, monkeypatch):
         class FailingConnector:
             connected = False
