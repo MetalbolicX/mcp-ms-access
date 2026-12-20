@@ -1,5 +1,6 @@
 """Tests for cli.py — TDD RED phase."""
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -42,7 +43,20 @@ class TestCliVersion:
             check=False,
         )
         assert result.returncode == 0, f"stderr: {result.stderr}"
-        assert "ms-access-mcp 0.4.0" in result.stdout, f"stdout: {result.stdout}"
+        expected = f"ms-access-mcp {importlib.metadata.version('ms-access-mcp')}"
+        assert result.stdout.strip() == expected, f"stdout: {result.stdout}"
+
+    def test_version_flag_reads_the_installed_package_version(self, monkeypatch, capsys):
+        """The version text follows the package metadata, never a literal edited per release."""
+        import ms_access_mcp.cli as cli
+
+        monkeypatch.setattr(cli, "distribution_version", lambda _name: "9.9.9", raising=False)
+
+        with pytest.raises(SystemExit) as exit_info:
+            cli.build_parser().parse_args(["--version"])
+
+        assert exit_info.value.code == 0
+        assert capsys.readouterr().out.strip() == "ms-access-mcp 9.9.9"
 
     def test_help_flag(self):
         result = subprocess.run(

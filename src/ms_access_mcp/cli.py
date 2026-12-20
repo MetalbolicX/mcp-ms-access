@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
@@ -2411,7 +2412,9 @@ def build_parser() -> argparse.ArgumentParser:
     New CLI commands should be added inside the owning family builder.
     """
     parser = argparse.ArgumentParser(prog="ms-access-mcp")
-    parser.add_argument("--version", action="version", version="ms-access-mcp 0.4.0")
+    # Read from the installed package metadata, like the server's ``serverInfo.version``,
+    # so ``pyproject.toml`` is the only place a release edits the version.
+    parser.add_argument("--version", action="version", version=f"ms-access-mcp {distribution_version('ms-access-mcp')}")
 
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
