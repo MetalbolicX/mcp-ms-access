@@ -35,9 +35,9 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
 | T0 | - | parent inline, test-first | `98c71fd`, assess not due |
-| T1 | S1, S2, S6 | worker, test-first; native review (Risk: item 3, DDL written to targets changes) | |
-| T2 | S3, S4, S6 | worker, test-first; native review (Risk: item 1, VBA persistence) | |
-| T3 | S5, S6 | worker, test-first; native review (Risk: item 2, privacy rule for diagnostics) | |
+| T1 | S1, S2, S6 | worker, test-first; native review (Risk: item 3, DDL written to targets changes) | `77c929f`, review-259b40c7bfdd377b approved |
+| T2 | S3, S4, S6 | worker, test-first; native review (Risk: item 1, VBA persistence) | `472a5c8`, review-68cf1ac3dedbd91a approved |
+| T3 | S5, S6 | worker, test-first; native review (Risk: item 2, privacy rule for diagnostics) | `20a0da9`, review-c498d5aaa3edb6b2 approved |
 
 ## Log
 
@@ -58,3 +58,27 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
   (`backends/odbc.py:318-336`).
 - L4 Decisions: migration "Fix it (recommended)"; form VBA "Fix it (recommended)"; documentation errors
   "Allow these messages (recommended)".
+- L5 T2: first pass skipped `DoCmd.Save` for every document module in the shared save helper; parent sent it
+  back because direct `Form_`/`Report_` writes outside a design-view save would report success without
+  persisting (plan-109 honesty). Final: `persist_with_owner=True` only from `set_control_event_procedure`
+  (inside `_with_design_view(save_flag=1)`); every other write keeps the save attempt. 3 pins for direct
+  writes RED then GREEN; 400 focused unit pass. Live: `test_form_lifecycle.py` 1 passed.
+- L6 T3: `AuthoredMessageDiagnostic`; texts "Path not allowed", "Unknown requested table name(s):
+  NoSuchTable" (only caller-requested exact-str names), "Database open refused: wrong or missing database
+  password (driver refusal code 5003031|-1905)". 439 documentation unit pass. Live: deadline 4, encrypted
+  reopen 6, pipeline 34 passed.
+- L7 T1: ODBC primary key = index with `is_primary`, or unique index named `PrimaryKey` (case-insensitive);
+  renderer skips the PK index by column equality and prefixes a colliding secondary index name with its
+  table only on SQLite/PostgreSQL; no golden changed. First live run 3/5: transfer failed behind
+  `[sanitized: transfer_data]`; a temporary out-of-repo pytest plugin showed `Selected backend does not
+  support migration; missing: get_columns`. Product defect since `3fd2090` (transfer required the full
+  extraction surface; DAO has no `get_columns`): transfer now requires only lifecycle + `execute_query`;
+  `_sanitize_error` keeps the real text with `strip_password`. Unit 3060 passed / 3 skipped; ruff clean;
+  pyright 0; live `test_migration_e2e.py` 5 passed; no MSACCESS.EXE left.
+- L8 Review advisories: T3 WARNING R1-open-refusal-marker-scope (password marker and code matched anywhere
+  in the raw message, which includes the caller's path: a misleading refusal, no disclosure). T2
+  SUGGESTION R1-prefix-fallback-save-skip (name-prefix fallback when the component type is unreadable;
+  not reachable live). T1 WARNING R1-ERR-TEXT-PASSTHROUGH (`_sanitize_error` now forwards real text with
+  only passwords stripped, at every call site, so server/user/database names in driver errors reach the
+  caller); WARNING R1-PK-NAME-HEURISTIC (a unique secondary index literally named `PrimaryKey` on
+  non-key columns would become the target's primary key).
