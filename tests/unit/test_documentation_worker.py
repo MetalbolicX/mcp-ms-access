@@ -955,3 +955,152 @@ def test_an_open_rejection_message_stays_class_only(
     assert exit_code == 0
     assert response == {"ok": False, "error": "AccessMcpError"}
     assert _STRICT_FAKE_USER not in json.dumps(response)
+
+
+# --- Authored selection and open refusals (odd/tasks/post-0.4.0-followups.md S5) ---
+
+
+@pytest.mark.parametrize(
+    ("field", "name", "expected"),
+    [
+        ("tables", "NoSuchTable", "Unknown requested table name(s): NoSuchTable"),
+        ("queries", "NoSuchQuery", "Unknown requested query name(s): NoSuchQuery"),
+    ],
+)
+def test_worker_authors_unknown_requested_names_exactly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, name: str, expected: str
+) -> None:
+    """S5: the caller's own unknown requested names reach the envelope verbatim."""
+    from ms_access_mcp.application.database import Ok
+    from ms_access_mcp.application.documentation_inspect import _select_objects
+
+    class _OpenDatabase:
+        def open_database(self, _path: str) -> object:
+            return Ok(data={})
+
+        def close_database(self) -> None:
+            return None
+
+    def _fake_inspect(_database: object, *, tables: object, queries: object, **_kwargs: object) -> object:
+        if field == "tables":
+            return _select_objects("table", [], tables)  # type: ignore[arg-type]
+        return _select_objects("query", [], queries)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(documentation_worker, "DatabaseUseCases", lambda **_kwargs: _OpenDatabase())
+    monkeypatch.setattr(documentation_worker, "inspect_open_database", _fake_inspect)
+    request = build_request(
+        db_path=_STRICT_PATH,
+        backend="dao",
+        allowed_dirs=[],
+        tables=[name] if field == "tables" else None,
+        queries=[name] if field == "queries" else None,
+    )
+
+    exit_code, identities, response = _run_protocol(monkeypatch, request)
+
+    assert exit_code == 0
+    assert identities == []
+    assert response == {"ok": False, "error": expected}
+    # Only the caller's requested name enters the detail; no path from the request or
+    # the engine can be appended.
+    assert _STRICT_FAKE_USER not in response["error"]
+    assert "evidence" not in response
+
+
+def test_worker_authors_the_allowed_directory_refusal_without_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5: the fixed refusal text is authored; the rejected path is never forwarded."""
+    from ms_access_mcp.application.database import Err
+
+    class _PathRejectingDatabase:
+        def open_database(self, _path: str) -> object:
+            return Err(f"Path not allowed: {_STRICT_PATH}")
+
+        def close_database(self) -> None:
+            return None
+
+    monkeypatch.setattr(documentation_worker, "DatabaseUseCases", lambda **_kwargs: _PathRejectingDatabase())
+    source = tmp_path / "core.accdb"
+    source.write_bytes(b"not-a-real-access-file")
+
+    exit_code, identities, response = _run_protocol(monkeypatch, _armed_request(source))
+
+    assert exit_code == 0
+    assert identities == []
+    assert response == {"ok": False, "error": "Path not allowed"}
+    assert _STRICT_FAKE_USER not in json.dumps(response)
+    assert _STRICT_PATH not in json.dumps(response)
+    assert "evidence" not in response
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_code"),
+    [
+        (
+            "connect failed: DAO connect failed for "
+            f"{_STRICT_PATH};PWD=wrong-password-canary: "
+            "(-2147352567, 'Exception occurred.', "
+            "(0, 'DAO.Database', 'Not a valid password.', None, 5003031, None), None)",
+            "5003031",
+        ),
+        (
+            "connect failed: ('28000', \"[28000] [Microsoft][ODBC Microsoft Access Driver] "
+            'Not a valid password. (-1905) (SQLDriverConnect)");PWD=wrong-password-canary',
+            "-1905",
+        ),
+    ],
+)
+def test_worker_authors_only_the_password_refusal_driver_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str, expected_code: str
+) -> None:
+    """S5: only the numeric driver refusal code is authored, never driver text/path/password."""
+    from ms_access_mcp.application.database import Err
+
+    class _PasswordRejectingDatabase:
+        def open_database(self, _path: str) -> object:
+            return Err(message)
+
+        def close_database(self) -> None:
+            return None
+
+    monkeypatch.setattr(documentation_worker, "DatabaseUseCases", lambda **_kwargs: _PasswordRejectingDatabase())
+    source = tmp_path / "core.accdb"
+    source.write_bytes(b"not-a-real-access-file")
+
+    exit_code, identities, response = _run_protocol(monkeypatch, _armed_request(source))
+
+    assert exit_code == 0
+    assert identities == []
+    assert response == {
+        "ok": False,
+        "error": (f"Database open refused: wrong or missing database password (driver refusal code {expected_code})"),
+    }
+    serialized = json.dumps(response)
+    assert "Not a valid password" not in serialized
+    assert "wrong-password-canary" not in serialized
+    assert _STRICT_FAKE_USER not in serialized
+    assert "evidence" not in response
+
+
+def test_an_unrecognized_connect_failure_stays_class_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PRESERVE S5: free driver text and path-bearing connection failures stay class-only."""
+    from ms_access_mcp.application.database import Err
+
+    class _FailingDatabase:
+        def open_database(self, _path: str) -> object:
+            return Err(f"connect failed: locked for {_STRICT_PATH};PWD=hunter2secret")
+
+        def close_database(self) -> None:
+            return None
+
+    monkeypatch.setattr(documentation_worker, "DatabaseUseCases", lambda **_kwargs: _FailingDatabase())
+    source = tmp_path / "core.accdb"
+    source.write_bytes(b"not-a-real-access-file")
+
+    exit_code, _identities, response = _run_protocol(monkeypatch, _armed_request(source))
+
+    assert exit_code == 0
+    assert response == {"ok": False, "error": "AccessMcpError"}
+    assert _STRICT_FAKE_USER not in json.dumps(response)
+    assert "hunter2secret" not in json.dumps(response)

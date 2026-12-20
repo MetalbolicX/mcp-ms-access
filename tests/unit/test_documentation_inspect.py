@@ -1342,3 +1342,50 @@ def test_metadata_read_failure_fallback_text_is_preserved() -> None:
     assert document.coverage.queries.failed["queries"] == "Metadata read failed"
     # The fallback is authored text, not a class name, and the derived status is unchanged.
     assert document.status == "partial"
+
+
+# --- Authored unknown-name selection errors (odd/tasks/post-0.4.0-followups.md S5) ---
+
+
+class _HostileRequestedName(str):
+    """A requested-name-shaped ``str`` subclass that renders as a hostile path."""
+
+    def __str__(self) -> str:
+        return _STRICT_PATH
+
+    def __repr__(self) -> str:
+        return _STRICT_PATH
+
+    def __format__(self, _spec: str) -> str:
+        return _STRICT_PATH
+
+
+def test_unknown_requested_names_detail_contains_only_the_callers_own_names() -> None:
+    """S5: the exact message lists only unknown names drawn from the caller's request."""
+    engine_secret = f"EngineOnlyTable_{_STRICT_FAKE_USER}"
+    fake = port(tables=[TableInfo(engine_secret)], queries=[QueryInfo("EngineQuery", "SELECT 1", "select")])
+
+    with pytest.raises(AccessMcpError) as table_raised:
+        inspect_with(fake, tables=["MissingTable"])
+    assert str(table_raised.value) == "Unknown requested table name(s): MissingTable"
+    assert engine_secret not in str(table_raised.value)
+    assert fake.closed
+
+    fake = port(tables=[], queries=[QueryInfo("EngineQuery", "SELECT 1", "select")])
+    with pytest.raises(AccessMcpError) as query_raised:
+        inspect_with(fake, queries=["MissingQuery"])
+    assert str(query_raised.value) == "Unknown requested query name(s): MissingQuery"
+    assert "EngineQuery" not in str(query_raised.value)
+    assert fake.closed
+
+
+def test_unknown_requested_names_never_render_a_hostile_str_subclass() -> None:
+    """S5: only exact ``str`` request names enter the authored detail."""
+    fake = port(tables=[])
+
+    with pytest.raises(AccessMcpError) as raised:
+        inspect_with(fake, tables=[_HostileRequestedName(_STRICT_PATH)])
+
+    assert _STRICT_FAKE_USER not in str(raised.value)
+    assert _STRICT_PATH not in str(raised.value)
+    assert fake.closed

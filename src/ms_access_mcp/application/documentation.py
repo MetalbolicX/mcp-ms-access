@@ -170,6 +170,22 @@ class AuthoredDiagnostic(Exception):  # noqa: N818 - S2 names this marker type; 
         self.authored_detail: str = detail
 
 
+class AuthoredMessageDiagnostic(AuthoredDiagnostic):
+    """An authored diagnostic whose whole rendered reason is its detail, no class prefix.
+
+    This is for a project-authored message that is itself the caller-facing contract,
+    such as the unknown-requested-names rejection. The detail is still subject to the
+    formatter's exact-``str`` and non-empty rule; a subclass constructor must compose it
+    only from compile-time literal text plus bounded values it validates itself (the
+    caller's own requested names or an exact integer driver code), never exception text,
+    a path, or a credential.
+    """
+
+    def __init__(self, detail: str) -> None:
+        Exception.__init__(self, detail)
+        self.authored_detail: str = detail
+
+
 def safe_documentation_error_reason(error: BaseException) -> str:
     """Render one documentation diagnostic from the error's class, never its runtime text.
 
@@ -182,19 +198,23 @@ def safe_documentation_error_reason(error: BaseException) -> str:
     that is not a plain integer (a ``bool``, a string, or any other object) is ignored
     rather than formatted as code, so a caller cannot smuggle text through it.
 
-    The one exception is authored detail (S2): an :class:`AuthoredDiagnostic` whose
+    The one exception is authored detail (S2/S5): an :class:`AuthoredDiagnostic` whose
     ``authored_detail`` is *exactly* ``str`` and non-empty renders as
-    ``<Class>: <detail>``. That detail is compile-time literal text this project wrote, so
-    it cannot hold runtime data -- a ``str`` subclass, an empty string, or any other value
-    is rejected and falls back to the class-only reason. A chained ``__cause__`` is
-    appended as ``(cause: <class-only reason of the cause>)``: one level only, never the
-    cause's own authored detail, and never an implicit ``__context__``.
+    ``<Class>: <detail>``; an :class:`AuthoredMessageDiagnostic` renders its detail alone
+    because that author-authored message is the public contract (S5). The detail is
+    literal text or bounded input validated by its subtype, never arbitrary runtime data
+    -- a ``str`` subclass, an empty string, or any other value is rejected and falls back
+    to the class-only reason. A chained ``__cause__`` is appended as
+    ``(cause: <class-only reason of the cause>)``: one level only, never the cause's own
+    authored detail, and never an implicit ``__context__``.
     """
     if isinstance(error, AuthoredDiagnostic):
         # getattr: the formatter is a failure boundary, so a subclass that skipped
         # AuthoredDiagnostic.__init__ falls back to class-only instead of raising.
         detail = getattr(error, "authored_detail", None)
         if type(detail) is str and detail:
+            if isinstance(error, AuthoredMessageDiagnostic):
+                return detail
             name = type(error).__name__
             cause = error.__cause__
             if cause is None:

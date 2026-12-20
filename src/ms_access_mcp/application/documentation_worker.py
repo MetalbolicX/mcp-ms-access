@@ -35,6 +35,7 @@ parent supervisor, so both sides agree on the framing and byte budgets.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -42,7 +43,12 @@ from typing import Any, LiteralString, NamedTuple
 
 from ..errors import AccessMcpError
 from .database import DatabaseUseCases, Err
-from .documentation import AuthoredDiagnostic, redact_connection_secrets, safe_documentation_error_reason
+from .documentation import (
+    AuthoredDiagnostic,
+    AuthoredMessageDiagnostic,
+    redact_connection_secrets,
+    safe_documentation_error_reason,
+)
 from .documentation_app_logic import apply_app_logic_content, read_tier2_content
 from .documentation_inspect import inspect_open_database
 from .documentation_limits import REQUEST_MAX_BYTES, ensure_evidence_within_limit
@@ -60,6 +66,56 @@ class WorkerRequestError(AccessMcpError, AuthoredDiagnostic):
     credential. The detail is therefore literal text naming the rejected field, and the
     accepted backends are spelled out rather than interpolated from the allowed set.
     """
+
+
+class DatabasePathRefusalError(AccessMcpError, AuthoredMessageDiagnostic):
+    """The child's allowed-directory guard refused the database path.
+
+    The detail is fixed authored text only; the rejected path is never forwarded.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Path not allowed")
+
+
+class DatabasePasswordRefusalError(AccessMcpError, AuthoredMessageDiagnostic):
+    """The database refused a wrong or missing password.
+
+    The detail is fixed authored text plus the driver's exact numeric refusal code; the
+    driver's free text, the database path, and the password never enter it.
+    """
+
+    def __init__(self, driver_code: int) -> None:
+        if type(driver_code) is not int:
+            super().__init__("Database open refused: wrong or missing database password")
+            return
+        super().__init__(
+            f"Database open refused: wrong or missing database password (driver refusal code {driver_code})"
+        )
+
+
+# Only the Access driver's own password-refusal description and its exact numeric codes
+# are recognized. Matching the fixed description and fixed codes (never arbitrary message
+# text) guarantees a path or password embedded in the raw Err text can never be emitted as
+# a "driver code".
+_PASSWORD_REFUSAL_MARKER = "not a valid password"
+_PASSWORD_REFUSAL_CODE = re.compile(r"(?<!\d)(5003031|-1905)(?!\d)")
+
+
+def _authored_open_refusal(message: str) -> AuthoredDiagnostic | None:
+    """Return a project-authored refusal for a recognized open failure, else ``None``.
+
+    The raw ``DatabaseUseCases`` message can carry the path, a credential, and driver free
+    text, so it is never forwarded. Only the fixed allowed-directory prefix and a
+    recognized Access password refusal's exact numeric code are rendered.
+    """
+    if message == "Path not allowed" or message.startswith("Path not allowed:"):
+        return DatabasePathRefusalError()
+    if _PASSWORD_REFUSAL_MARKER in message.casefold():
+        match = _PASSWORD_REFUSAL_CODE.search(message)
+        if match is not None:
+            return DatabasePasswordRefusalError(int(match.group(1)))
+    return None
 
 
 def build_request(
@@ -299,6 +355,9 @@ def _run_request(request: dict[str, Any]) -> dict[str, Any]:
     try:
         opened = database.open_database(db_path)
         if isinstance(opened, Err):
+            refusal = _authored_open_refusal(opened.message)
+            if refusal is not None:
+                raise refusal
             raise AccessMcpError(opened.message)
         document = inspect_open_database(
             database,

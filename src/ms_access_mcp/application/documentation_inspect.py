@@ -6,7 +6,7 @@ import contextlib
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final, LiteralString, Protocol
+from typing import Any, Final, Literal, LiteralString, Protocol
 from uuid import uuid4
 
 from ..backends.schema_inspector import QueryParameterInfo, SchemaInspector
@@ -15,6 +15,7 @@ from ..models import FieldInfo, IndexInfo, QueryInfo, RelationshipInfo, TableInf
 from .documentation import (
     AppLogicEvidence,
     AuthoredDiagnostic,
+    AuthoredMessageDiagnostic,
     ContainerInventoryEvidence,
     Coverage,
     EvidenceDoc,
@@ -135,6 +136,21 @@ class InspectionCapabilityUnavailableError(AuthoredDiagnostic, RuntimeError):
     so a capability gap says what the engine cannot do instead of only naming a class.
     Runtime text -- a container name, a driver message, a path -- is never passed here.
     """
+
+
+class UnknownRequestedObjectsError(AccessMcpError, AuthoredMessageDiagnostic):
+    """A requested table/query filter named objects absent from the inspected catalogue.
+
+    The authored message is fixed project text plus only the caller's own requested names
+    that were unknown. It never includes an engine-side catalogue name, a database path,
+    a credential, or exception text, and each name must be an exact ``str`` so a ``str``
+    subclass cannot alter how it renders.
+    """
+
+    def __init__(self, kind: Literal["table", "query"], names: list[str]) -> None:
+        prefix = "Unknown requested table name(s): " if kind == "table" else "Unknown requested query name(s): "
+        requested = [name for name in names if type(name) is str]
+        super().__init__(f"{prefix}{', '.join(requested)}")
 
 
 class InspectionPort(Protocol):
@@ -940,13 +956,13 @@ def _is_system_name(name: str) -> bool:
     return name.startswith("MSys") or name.startswith("~")
 
 
-def _select_objects(kind: str, eligible: list[Any], requested: list[str] | None) -> list[Any]:
+def _select_objects(kind: Literal["table", "query"], eligible: list[Any], requested: list[str] | None) -> list[Any]:
     if requested is None:
         return eligible
     by_name = {item.name: item for item in eligible}
     unknown = [name for name in requested if name not in by_name]
     if unknown:
-        raise AccessMcpError(f"Unknown requested {kind} name(s): {', '.join(unknown)}")
+        raise UnknownRequestedObjectsError(kind, unknown)
     return [by_name[name] for name in requested]
 
 

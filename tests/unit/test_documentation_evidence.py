@@ -467,6 +467,19 @@ def test_authored_detail_is_rendered_after_the_exception_class() -> None:
     assert reason == f"_AuthoredError: {_AUTHORED_DETAIL}"
 
 
+def test_an_authored_message_renders_exactly_without_the_class_prefix() -> None:
+    """S5: a project-authored message is the whole reason, with the same exact-str rule."""
+    from ms_access_mcp.application.documentation import AuthoredMessageDiagnostic
+
+    class _MessageError(AuthoredMessageDiagnostic):
+        pass
+
+    expected = "Unknown requested table name(s): NoSuchTable"
+    assert safe_documentation_error_reason(_MessageError(expected)) == expected
+    assert safe_documentation_error_reason(_MessageError(_HostileStr(_HOSTILE_PATH))) == "_MessageError"
+    assert safe_documentation_error_reason(_MessageError("")) == "_MessageError"
+
+
 def test_a_chained_cause_is_rendered_class_only_one_level() -> None:
     """S2: ``__cause__`` adds only its class plus numeric code, never its text or paths."""
     cause = OSError(13, f"copy failed for {_HOSTILE_PATH}")
