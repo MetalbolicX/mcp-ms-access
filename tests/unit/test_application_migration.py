@@ -421,6 +421,180 @@ class TestUploadSchemaFullDdl:
         assert connector.statements == [*first_table_ddl[:2], *later_table_ddl]
 
 
+class TestUploadSchemaFailureReasons:
+    """upload_schema reports each failed table with its sanitized error text."""
+
+    @staticmethod
+    def _table(name: str) -> TableSchema:
+        return TableSchema(
+            name=name,
+            columns=[ColumnSchema(name="id", source_type="Long Integer")],
+            primary_key=["id"],
+            foreign_keys=[],
+            indexes=[],
+        )
+
+    def test_upload_schema_reports_each_failed_table_reason_without_secrets(self, monkeypatch):
+        class FailingConnector:
+            def __init__(self):
+                self.disconnected = False
+
+            def table_exists(self, _table: str) -> bool:
+                return False
+
+            def create_table(self, ddl: str) -> None:
+                if '"Orders"' in ddl:
+                    raise RuntimeError(
+                        "sqlite3.OperationalError: index PrimaryKey already exists "
+                        "while connecting with Driver={ODBC};PWD=hunter2;Database=prod.db"
+                    )
+                raise RuntimeError("no such table: Customers;Password=swordfish")
+
+            def insert_batch(self, _table: str, _columns: list[str], _rows: list[tuple]) -> int:
+                return 0
+
+            def rollback_table(self, _table: str) -> None:
+                pass
+
+            def disconnect(self) -> None:
+                self.disconnected = True
+
+            def count_rows(self, _table: str) -> int:
+                return 0
+
+        connector = FailingConnector()
+        schema = ExtractedSchema(
+            source="source.accdb",
+            tables=[self._table("Customers"), self._table("Orders")],
+        )
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_args: Ok(data=connector))
+
+        result = use_cases.upload_schema("sqlite", "fake-connection", schema.model_dump(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "2 table(s) failed to create" in result.message
+        assert "Customers" in result.message
+        assert "no such table: Customers" in result.message
+        assert "Orders" in result.message
+        assert "index PrimaryKey already exists" in result.message
+        assert "hunter2" not in result.message
+        assert "swordfish" not in result.message
+
+
+class TestOdbcPrimaryKeyExtraction:
+    """ODBC index metadata maps to primary-key columns, not index names."""
+
+    @staticmethod
+    def _extract(indexes_by_table):
+        from unittest.mock import MagicMock, patch
+
+        from ms_access_mcp.models import TableInfo
+
+        table_names = tuple(indexes_by_table)
+        fake_adapter = MagicMock()
+        fake_adapter.get_tables.return_value = [
+            TableInfo(name=name, fields=[], record_count=0, primary_key=[]) for name in table_names
+        ]
+        fake_adapter.get_columns.return_value = [
+            {
+                "name": "id",
+                "type": "Long Integer",
+                "nullable": False,
+                "size": 0,
+                "autoincrement": False,
+                "default": None,
+            },
+            {"name": "label", "type": "Text", "nullable": True, "size": 255, "autoincrement": False, "default": None},
+        ]
+        fake_adapter.get_indexes.side_effect = lambda name: indexes_by_table[name]
+        fake_adapter.get_relationships.return_value = []
+        fake_adapter.disconnect = MagicMock()
+
+        with patch("ms_access_mcp.application.migration.BackendSelector") as mock_selector:
+            mock_selector.get_adapter.return_value = fake_adapter
+            tables, _flags = MigrationUseCases()._extract_odbc("dummy.accdb")
+        return tables
+
+    def test_primary_key_uses_columns_for_access_primarykey_index(self):
+        from ms_access_mcp.models import IndexInfo
+
+        tables = self._extract(
+            {
+                "Customers": [
+                    IndexInfo(name="PrimaryKey", columns=["id"], is_unique=True, is_primary=False, ignore_nulls=False),
+                    IndexInfo(
+                        name="IX_Customers_label",
+                        columns=["label"],
+                        is_unique=False,
+                        is_primary=False,
+                        ignore_nulls=False,
+                    ),
+                ],
+                "Orders": [
+                    IndexInfo(name="PrimaryKey", columns=["id"], is_unique=True, is_primary=False, ignore_nulls=False),
+                    IndexInfo(
+                        name="IX_Orders_label", columns=["label"], is_unique=False, is_primary=False, ignore_nulls=False
+                    ),
+                ],
+            }
+        )
+
+        by_name = {table.name: table for table in tables}
+        assert by_name["Customers"].primary_key == ["id"]
+        assert by_name["Orders"].primary_key == ["id"]
+        assert [idx.name for idx in by_name["Customers"].indexes] == ["IX_Customers_label"]
+        assert [idx.name for idx in by_name["Orders"].indexes] == ["IX_Orders_label"]
+
+    def test_primary_key_uses_columns_for_is_primary_index_info(self):
+        from ms_access_mcp.models import IndexInfo
+
+        tables = self._extract(
+            {
+                "Customers": [
+                    IndexInfo(name="PK_Customers", columns=["id"], is_unique=True, is_primary=True, ignore_nulls=False)
+                ],
+                "Orders": [],
+            }
+        )
+
+        by_name = {table.name: table for table in tables}
+        assert by_name["Customers"].primary_key == ["id"]
+        assert by_name["Customers"].indexes == []
+
+    def test_rendered_sqlite_ddl_from_odbc_primarykey_metadata_executes(self):
+        import sqlite3
+
+        from ms_access_mcp.backends.migration import render_schema_ddl
+        from ms_access_mcp.models import IndexInfo
+
+        tables = self._extract(
+            {
+                "Customers": [
+                    IndexInfo(name="PrimaryKey", columns=["id"], is_unique=True, is_primary=False, ignore_nulls=False),
+                    IndexInfo(
+                        name="IX_label", columns=["label"], is_unique=False, is_primary=False, ignore_nulls=False
+                    ),
+                ],
+                "Orders": [
+                    IndexInfo(name="PrimaryKey", columns=["id"], is_unique=True, is_primary=False, ignore_nulls=False),
+                    IndexInfo(
+                        name="IX_label", columns=["label"], is_unique=False, is_primary=False, ignore_nulls=False
+                    ),
+                ],
+            }
+        )
+
+        statements = render_schema_ddl("sqlite", tables)
+        assert all('"PrimaryKey"' not in statement for statement in statements)
+        with sqlite3.connect(":memory:") as conn:
+            for statement in statements:
+                conn.execute(statement)
+            index_names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "PrimaryKey" not in index_names
+        assert len([name for name in index_names if name.endswith("IX_label")]) == 2
+
+
 class TestODBCGranularGetters:
     """Unit tests for ODBC extraction path — verifies granular getters are used.
 
@@ -720,6 +894,165 @@ class TestMigrationImportErrorSanitization:
         # The error should be sanitized, not containing the raw connection string
         # Note: "PWD=" may appear in the guidance text itself (explaining the hard-reject rule),
         # so we check for the actual credential value "hunter2" instead
+        assert "hunter2" not in result.message
+
+
+class TestTransferAdapterCapabilityAndSanitization:
+    """transfer_data needs only the query surface and reports sanitized error text."""
+
+    @staticmethod
+    def _schema_json() -> dict:
+        schema = ExtractedSchema(
+            source="source.accdb",
+            tables=[
+                TableSchema(
+                    name="Customers",
+                    columns=[ColumnSchema(name="id", source_type="Long Integer")],
+                    primary_key=["id"],
+                    foreign_keys=[],
+                    indexes=[],
+                )
+            ],
+        )
+        return schema.model_dump()
+
+    def test_transfer_data_accepts_adapter_without_get_columns(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class DaoLikeAdapter:
+            def __init__(self):
+                self.connected = False
+                self.executed: list[str] = []
+
+            def connect(self, db_path=None):
+                self.connected = True
+
+            def disconnect(self):
+                self.connected = False
+
+            def get_table_schema_plan(self):
+                return ([], None)
+
+            def get_tables(self):
+                return []
+
+            def get_indexes(self, table_name):
+                return []
+
+            def get_relationships(self):
+                return []
+
+            def execute_query(self, sql):
+                self.executed.append(sql)
+                return {"rows": [{"id": 1}, {"id": 2}]}
+
+        adapter = DaoLikeAdapter()
+        monkeypatch.setattr(migration_module.BackendSelector, "get_adapter", staticmethod(lambda _db_path: adapter))
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 2
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Ok)
+        assert result.data["success"] is True
+        assert adapter.executed == ["SELECT id FROM [Customers]"]
+        assert connector._data["Customers"] == [{"id": 1}, {"id": 2}]
+
+    def test_transfer_data_rejects_adapter_without_execute_query(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class NoQueryAdapter:
+            connected = False
+
+            def connect(self, db_path=None):
+                self.connected = True
+
+            def disconnect(self):
+                self.connected = False
+
+        monkeypatch.setattr(
+            migration_module.BackendSelector,
+            "get_adapter",
+            staticmethod(lambda _db_path: NoQueryAdapter()),
+        )
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 0
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "does not support migration" in result.message
+        assert "execute_query" in result.message
+
+    def test_transfer_table_failure_keeps_reason_and_strips_password(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class FailingQueryAdapter:
+            connected = False
+
+            def connect(self, db_path=None):
+                self.connected = True
+
+            def disconnect(self):
+                self.connected = False
+
+            def execute_query(self, sql):
+                raise RuntimeError("query failed for Driver={ODBC};PWD=hunter2;Database=prod.db")
+
+        monkeypatch.setattr(
+            migration_module.BackendSelector,
+            "get_adapter",
+            staticmethod(lambda _db_path: FailingQueryAdapter()),
+        )
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 0
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Ok)
+        assert result.data["success"] is False
+        job = migration_module._JOBS[result.data["job_id"]]
+        error = job.results[0].error
+        assert error is not None
+        assert "query failed" in error
+        assert "hunter2" not in error
+
+    def test_transfer_data_outer_failure_keeps_reason_and_strips_password(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class FailingConnectAdapter:
+            connected = False
+
+            def connect(self, db_path=None):
+                raise RuntimeError("connect failed: Driver={ODBC};PWD=hunter2;Database=prod.db")
+
+            def disconnect(self):
+                self.connected = False
+
+            def execute_query(self, sql):
+                return {"rows": []}
+
+        monkeypatch.setattr(
+            migration_module.BackendSelector,
+            "get_adapter",
+            staticmethod(lambda _db_path: FailingConnectAdapter()),
+        )
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 0
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "transfer_data" in result.message
+        assert "connect failed" in result.message
         assert "hunter2" not in result.message
 
 

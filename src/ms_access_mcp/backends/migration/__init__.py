@@ -9,7 +9,7 @@ Lazy dialect resolution: dialect modules are imported only when first requested.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .connectors import BaseConnector
@@ -136,17 +136,35 @@ def render_schema_ddl(target_type: str, tables: list) -> list[str]:
                 ddl_statements.append(ddl)
 
     # Phase 3: CREATE INDEX statements (non-primary)
+    secondary_indexes: list[tuple[Any, Any]] = []
+    index_name_counts: dict[str, int] = {}
     for table in sorted_tables:
-        # Build set of PK columns for fast lookup — IndexSchema has no is_primary flag
         pk_columns: frozenset[str] = frozenset(table.primary_key)
         for idx in table.indexes:
-            # Skip indexes that cover the primary key (PKs rendered in render_table_ddl)
-            if idx.columns and set(idx.columns) <= pk_columns:
+            # Identify the primary key index by its columns, never by its name
+            # (PK constraints are already rendered in render_table_ddl).
+            if idx.columns and set(idx.columns) == pk_columns:
                 continue
-            cols = ", ".join(quote_identifier(c) for c in idx.columns)
-            unique = "UNIQUE " if idx.is_unique else ""
-            ddl = f"CREATE {unique}INDEX {quote_identifier(idx.name)} ON {quote_identifier(table.name)} ({cols})"
-            ddl_statements.append(ddl)
+            secondary_indexes.append((table, idx))
+            index_name_counts[idx.name] = index_name_counts.get(idx.name, 0) + 1
+
+    used_names: set[str] = (
+        {table.name for table in sorted_tables} if dialect_spec.database_wide_index_namespace else set()
+    )
+    for table, idx in secondary_indexes:
+        name = idx.name
+        if dialect_spec.database_wide_index_namespace and (index_name_counts[name] > 1 or name in used_names):
+            base = f"{table.name}_{name}"
+            name = base
+            suffix = 2
+            while name in used_names:
+                name = f"{base}_{suffix}"
+                suffix += 1
+        used_names.add(name)
+        cols = ", ".join(quote_identifier(c) for c in idx.columns)
+        unique = "UNIQUE " if idx.is_unique else ""
+        ddl = f"CREATE {unique}INDEX {quote_identifier(name)} ON {quote_identifier(table.name)} ({cols})"
+        ddl_statements.append(ddl)
 
     return ddl_statements
 

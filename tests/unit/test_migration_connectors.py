@@ -9,7 +9,7 @@ import pytest
 
 from ms_access_mcp.backends.migration import CONNECTOR_FACTORIES, get_connector, render_schema_ddl
 from ms_access_mcp.backends.migration.connectors import BaseConnector
-from ms_access_mcp.models import ColumnSchema, ForeignKeySchema, TableSchema
+from ms_access_mcp.models import ColumnSchema, ForeignKeySchema, IndexSchema, TableSchema
 
 
 class FakeConnector(BaseConnector):
@@ -337,6 +337,82 @@ class TestRenderTableDdl:
         )
         ddl = render_table_ddl(table)
         assert "IDENTITY(1,1)" in ddl
+
+
+class TestRenderSchemaDdlIndexes:
+    """Phase 3 CREATE INDEX: no primary key index, unique secondary names where needed."""
+
+    @staticmethod
+    def _table(name: str, indexes: list[IndexSchema]) -> TableSchema:
+        return TableSchema(
+            name=name,
+            columns=[
+                ColumnSchema(name="id", source_type="Long Integer", allow_null=False),
+                ColumnSchema(name="status", source_type="Text"),
+            ],
+            primary_key=["id"],
+            foreign_keys=[],
+            indexes=indexes,
+        )
+
+    @pytest.mark.parametrize("pk_index_name", ["PrimaryKey", "Customers_pk", "anything"])
+    def test_render_schema_ddl_never_emits_index_for_primary_key_columns(self, pk_index_name):
+        table = self._table(
+            "Customers",
+            [IndexSchema(name=pk_index_name, columns=["id"], is_unique=True)],
+        )
+
+        statements = render_schema_ddl("sqlite", [table])
+
+        assert not any("CREATE INDEX" in statement for statement in statements)
+
+    def test_render_schema_ddl_secondary_indexes_get_unique_names_for_database_wide_targets(self):
+        import sqlite3
+
+        tables = [
+            self._table("Customers", [IndexSchema(name="IX_status", columns=["status"])]),
+            self._table("Orders", [IndexSchema(name="IX_status", columns=["status"])]),
+        ]
+
+        statements = render_schema_ddl("sqlite", tables)
+        index_statements = [s for s in statements if "CREATE INDEX" in s or "CREATE UNIQUE INDEX" in s]
+        assert len(index_statements) == 2
+        assert any('CREATE INDEX "Customers_IX_status"' in s for s in index_statements)
+        assert any('CREATE INDEX "Orders_IX_status"' in s for s in index_statements)
+        with sqlite3.connect(":memory:") as conn:
+            for statement in statements:
+                conn.execute(statement)
+
+    def test_render_schema_ddl_postgres_disambiguates_colliding_index_names(self):
+        tables = [
+            self._table("Customers", [IndexSchema(name="IX_status", columns=["status"])]),
+            self._table("Orders", [IndexSchema(name="IX_status", columns=["status"])]),
+        ]
+
+        statements = render_schema_ddl("postgres", tables)
+        index_statements = [s for s in statements if "CREATE INDEX" in s]
+        assert any('CREATE INDEX "Customers_IX_status"' in s for s in index_statements)
+        assert any('CREATE INDEX "Orders_IX_status"' in s for s in index_statements)
+
+    def test_render_schema_ddl_preserves_non_colliding_index_name(self):
+        table = self._table("Orders", [IndexSchema(name="IX_Orders_status", columns=["status"])])
+
+        for dialect in ("sqlite", "postgres"):
+            statements = render_schema_ddl(dialect, [table])
+            assert any('CREATE INDEX "IX_Orders_status"' in s for s in statements)
+
+    @pytest.mark.parametrize("dialect", ["mysql", "sqlserver"])
+    def test_render_schema_ddl_leaves_colliding_index_names_for_table_scoped_targets(self, dialect):
+        tables = [
+            self._table("Customers", [IndexSchema(name="IX_status", columns=["status"])]),
+            self._table("Orders", [IndexSchema(name="IX_status", columns=["status"])]),
+        ]
+
+        statements = render_schema_ddl(dialect, tables)
+        index_statements = [s for s in statements if "INDEX" in s and "CREATE " in s]
+        assert len(index_statements) == 2
+        assert all("IX_status" in s for s in index_statements)
+        assert not any("Customers_IX_status" in s or "Orders_IX_status" in s for s in index_statements)
 
 
 class TestFkTopologicalSort:

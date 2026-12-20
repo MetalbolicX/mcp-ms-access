@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, TypeGuard, cast
+from typing import Any, Literal, Protocol, TypeGuard, cast
 
 from ..backends import BackendSelector
 from ..backends.migration import (
@@ -27,7 +27,7 @@ from ..backends.schema_inspector import (
     UnknownMetadata,
 )
 from ..credentials import contains_credential, resolve_profile
-from ..errors import BackendUnavailableError, Err, Result, operation_error
+from ..errors import BackendUnavailableError, Err, Result, operation_error, strip_password
 from ..errors import err as _err
 from ..errors import ok as _ok
 from ..models import QueryResult
@@ -38,7 +38,7 @@ from ..models.migration import (
     TableTransferConfig,
 )
 from ..safety import is_path_allowed
-from .protocols import MigrationAdapterProtocol, MigrationConnectorProtocol
+from .protocols import AdapterLifecycleProtocol, MigrationAdapterProtocol, MigrationConnectorProtocol
 
 _log = logging.getLogger(__name__)
 
@@ -67,6 +67,33 @@ def _select_migration_adapter(
         adapter = BackendSelector.get_adapter(db_path, backend=backend)
     if not _is_migration_adapter(adapter):
         raise BackendUnavailableError("Selected backend does not support migration")
+    return adapter
+
+
+class TransferAdapterProtocol(AdapterLifecycleProtocol, Protocol):
+    """Backend adapter surface actually used by ``transfer_data``."""
+
+    def execute_query(self, sql: str, /) -> Any:
+        """Execute a SELECT query against the source database."""
+        ...
+
+
+def _is_transfer_adapter(value: object) -> TypeGuard[TransferAdapterProtocol]:
+    """Narrow a transfer adapter after verifying only the query surface."""
+    required = ("connect", "disconnect", "connected", "execute_query")
+    missing = [name for name in required if not hasattr(value, name)]
+    if missing:
+        raise BackendUnavailableError(
+            f"Selected backend does not support migration transfer; missing: {', '.join(missing)}"
+        )
+    return True
+
+
+def _select_transfer_adapter(db_path: str) -> TransferAdapterProtocol:
+    """Select the source adapter using the surface transfer_data needs."""
+    adapter = BackendSelector.get_adapter(db_path)
+    if not _is_transfer_adapter(adapter):
+        raise BackendUnavailableError("Selected backend does not support migration transfer")
     return adapter
 
 
@@ -121,13 +148,26 @@ def list_jobs() -> list[MigrationJob]:
 
 
 def _sanitize_error(error: str, context: str | None = None) -> str:
-    """Strip sensitive values from error messages.
+    """Strip credential tokens from error messages while preserving their text.
 
     Never echo connection_string or other credential-related values.
     """
+    cleaned = strip_password(error)
     if context is None:
-        return "[sanitized]"
-    return f"[sanitized: {context}]"
+        return cleaned
+    return f"{context}: {cleaned}"
+
+
+def _is_primary_index(idx: Any) -> bool:
+    """Return True when ODBC index metadata represents the primary key.
+
+    ODBC's SQLPrimaryKeys path, when supported, sets ``is_primary``. Access's
+    SQLStatistics fallback reports the primary key as a unique index named
+    ``PrimaryKey`` instead. Other unique indexes are secondary indexes.
+    """
+    if idx.is_primary:
+        return True
+    return bool(idx.columns) and idx.is_unique and idx.name.casefold() == "primarykey"
 
 
 # =============================================================================
@@ -329,8 +369,16 @@ class MigrationUseCases:
                     for c in cols
                 ]
 
-                # PK from IndexInfo (is_primary=True)
-                primary_key = [idx.name for idx in indexes if idx.is_primary] if indexes else []
+                # PK columns from the primary index (is_primary=True, or Access's
+                # unique SQLStatistics index named "PrimaryKey").
+                primary_key: list[str] = []
+                if indexes:
+                    for idx in indexes:
+                        if not _is_primary_index(idx):
+                            continue
+                        for column in idx.columns:
+                            if column not in primary_key:
+                                primary_key.append(column)
 
                 # FKs from RelationshipInfo filtered to this table
                 foreign_keys = [
@@ -352,7 +400,7 @@ class MigrationUseCases:
                         is_unique=idx.is_unique,
                     )
                     for idx in indexes
-                    if not idx.is_primary
+                    if not _is_primary_index(idx)
                 ]
 
                 tables.append(
@@ -445,6 +493,7 @@ class MigrationUseCases:
         tables_created: list[str] = []
         tables_existing: list[str] = []
         tables_failed: list[str] = []
+        failed_details: list[str] = []
 
         try:
             for table in schema.tables:
@@ -455,13 +504,12 @@ class MigrationUseCases:
                     for ddl in render_schema_ddl(target_type, [table]):
                         connector.create_table(ddl)
                     tables_created.append(table.name)
-                except Exception:
+                except Exception as e:
                     tables_failed.append(table.name)
+                    failed_details.append(f"{table.name}: {strip_password(str(e))}")
 
             if tables_failed:
-                return _err(
-                    f"{len(tables_failed)} table(s) failed to create: {', '.join(tables_failed)}"
-                )
+                return _err(f"{len(tables_failed)} table(s) failed to create: {'; '.join(failed_details)}")
 
             return _ok(
                 data={
@@ -572,12 +620,12 @@ class MigrationUseCases:
         if not _is_migration_connector(connector_result.data):
             raise BackendUnavailableError("Selected connector does not support migration")
         connector = connector_result.data
-        adapter: MigrationAdapterProtocol | None = None
+        adapter: TransferAdapterProtocol | None = None
         total_tables = len(schema.tables)
         results: list[TableResult] = []
 
         try:
-            adapter = _select_migration_adapter(database_path)
+            adapter = _select_transfer_adapter(database_path)
             adapter.connect(database_path)
             for i, table in enumerate(schema.tables):
                 job.current_table = table.name
@@ -638,7 +686,7 @@ class MigrationUseCases:
         table: TableSchema,
         config: TableTransferConfig | None,
         verification_mode: str,
-        adapter: MigrationAdapterProtocol,
+        adapter: TransferAdapterProtocol,
     ) -> TableResult:
         """Transfer a single table with per-table failure isolation."""
         start_time = datetime.utcnow()

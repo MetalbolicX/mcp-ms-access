@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from ....models import ColumnSchema, TableSchema
 
 AUTOINC_TYPES = frozenset({"Long Integer", "Integer", "Big Integer"})
+DATABASE_WIDE_INDEX_NAMESPACE_DIALECTS = frozenset({"sqlite", "postgres"})
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,11 @@ class DialectSpec:
     autoincrement_clause: str  # e.g. "PRIMARY KEY AUTOINCREMENT", "IDENTITY(1,1)"
     inline_autoincrement_consumes_pk: bool  # True only for sqlite
     inline_foreign_keys: bool = False
+
+    @property
+    def database_wide_index_namespace(self) -> bool:
+        """True when CREATE INDEX names share one database-wide namespace."""
+        return self.name in DATABASE_WIDE_INDEX_NAMESPACE_DIALECTS
 
 
 def render_table_ddl(spec: DialectSpec, table: TableSchema) -> str:
