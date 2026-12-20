@@ -99,8 +99,59 @@ def _vb_project_failure(error: BaseException) -> Exception:
     return VbaProjectUnavailableError(msg)
 
 
-def _save_vba_module(access_app: Any, module_name: str, operation: str) -> bool:
-    """Persist a successful VBE mutation before reporting success."""
+_VBEXT_CT_STDMODULE = 1
+_VBEXT_CT_DOCUMENT = 100
+_DOCUMENT_MODULE_PREFIXES = ("Form_", "Report_")
+
+
+def _is_document_module(access_app: Any, module_name: str) -> bool:
+    """Return whether ``module_name`` is a form/report document module.
+
+    Access exposes form/report class modules as ``vbext_ct_Document`` components;
+    ``DoCmd.Save(5, module)`` rejects them (live: "The object 'Form_X' isn't
+    open.") because they persist when their form/report is saved. An explicit
+    ``vbext_ct_StdModule`` component type always keeps the standard save path;
+    when the component type is not exposed (unit fakes), the ``Form_``/``Report_``
+    naming used by the form/report paths identifies document modules.
+    """
+    vb_project = get_vb_project(access_app)
+    if vb_project is not None:
+        try:
+            for comp in vb_project.VBComponents:
+                if comp.Name == module_name:
+                    comp_type = getattr(comp, "Type", None)
+                    if comp_type == _VBEXT_CT_DOCUMENT:
+                        return True
+                    if comp_type == _VBEXT_CT_STDMODULE:
+                        return False
+                    break
+        except Exception as exc:
+            logger.debug("classify vba module %s failed: %s", module_name, exc)
+    return module_name.startswith(_DOCUMENT_MODULE_PREFIXES)
+
+
+def _save_vba_module(
+    access_app: Any,
+    module_name: str,
+    operation: str,
+    *,
+    persist_with_owner: bool = False,
+) -> bool:
+    """Persist a successful VBE mutation before reporting success.
+
+    ``DoCmd.Save(5, module)`` rejects form/report document modules; they persist
+    when their form/report closes with ``acSaveYes``. Only a caller whose owning
+    form/report is saved on close (``persist_with_owner=True``) may treat a
+    document-module mutation as persisted without ``DoCmd.Save``; every other
+    write keeps the ``DoCmd.Save`` attempt and reports failure honestly.
+    """
+    if persist_with_owner and _is_document_module(access_app, module_name):
+        logger.debug(
+            "%s module %s is a form/report document module; its object save persists it",
+            operation,
+            module_name,
+        )
+        return True
     try:
         access_app.DoCmd.Save(5, module_name)  # 5 = acModule; saves the VBA project
         return True
@@ -468,6 +519,8 @@ def add_vba_procedure(
     procedure_name: str,
     code: str,
     load_object_from_text_fn: Any = None,
+    *,
+    persist_with_owner: bool = False,
 ) -> bool:
     """Add a VBA procedure to a module.
 
@@ -489,11 +542,21 @@ def add_vba_procedure(
             if load_object_from_text_fn:
                 if not load_object_from_text_fn(5, module_name, text_data):
                     return False
-                return _save_vba_module(access_app, module_name, "add_vba_procedure")
+                return _save_vba_module(
+                    access_app,
+                    module_name,
+                    "add_vba_procedure",
+                    persist_with_owner=persist_with_owner,
+                )
             return False
         else:
             target_module.CodeModule.AddFromString(code)
-            return _save_vba_module(access_app, module_name, "add_vba_procedure")
+            return _save_vba_module(
+                access_app,
+                module_name,
+                "add_vba_procedure",
+                persist_with_owner=persist_with_owner,
+            )
     except Exception as exc:
         logger.debug("add_vba_procedure %s.%s failed: %s", module_name, procedure_name, exc)
         return False
@@ -650,7 +713,14 @@ def vba_get_procedure(access_app: Any, module_name: str, procedure_name: str) ->
         return {}
 
 
-def vba_replace_procedure(access_app: Any, module_name: str, procedure_name: str, new_code: str) -> bool:
+def vba_replace_procedure(
+    access_app: Any,
+    module_name: str,
+    procedure_name: str,
+    new_code: str,
+    *,
+    persist_with_owner: bool = False,
+) -> bool:
     """Replace a procedure's body with new code (preserves signature).
 
     Deletes the old procedure lines and inserts new code at the same position.
@@ -674,7 +744,12 @@ def vba_replace_procedure(access_app: Any, module_name: str, procedure_name: str
         try:
             target_module.DeleteLines(start_line, line_count)
             target_module.InsertLines(start_line, new_code)
-            return _save_vba_module(access_app, module_name, "vba_replace_procedure")
+            return _save_vba_module(
+                access_app,
+                module_name,
+                "vba_replace_procedure",
+                persist_with_owner=persist_with_owner,
+            )
         except Exception as exc:
             logger.debug("vba_replace_procedure %s.%s failed: %s", module_name, procedure_name, exc)
             try:

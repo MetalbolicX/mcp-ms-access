@@ -600,9 +600,17 @@ class AccessAdapter:
 
     def set_control_event_procedure(self, form_name: str, control_name: str, event_name: str, code: str) -> bool:
         """Set a control's event procedure by opening the form in design view."""
+
+        def _fail(step: str) -> bool:
+            logger.warning("set_control_event_procedure failed: %s", step)
+            return False
+
+        if not self._dispatcher._started:
+            return _fail("dispatcher not started")
+
         def work(form):
             if form is None:
-                return False
+                return _fail("form not found")
 
             target_ctrl = None
             for i in range(form.Controls.Count):
@@ -616,34 +624,42 @@ class AccessAdapter:
                     pass
 
             if target_ctrl is None:
-                return False
+                return _fail("control not found")
 
             module_name = f"Form_{form_name}"
             proc_name = f"{control_name}_{event_name}"
             project = vba.get_vb_project(self._dispatcher.access_app)
             if project is None:
-                return False
+                return _fail("VB project unavailable")
             code_module = None
             for component in project.VBComponents:
                 if component.Name == module_name:
                     code_module = component.CodeModule
                     break
             if code_module is None:
-                return False
+                return _fail("component missing")
 
             try:
                 code_module.ProcStartLine(proc_name, 0)
             except Exception:
                 stub = f"Private Sub {proc_name}()\nEnd Sub"
                 if not vba.add_vba_procedure(
-                    self._dispatcher.access_app, module_name, proc_name, stub
+                    self._dispatcher.access_app,
+                    module_name,
+                    proc_name,
+                    stub,
+                    persist_with_owner=True,
                 ):
-                    return False
+                    return _fail("add failed")
 
             if not vba.vba_replace_procedure(
-                self._dispatcher.access_app, module_name, proc_name, code
+                self._dispatcher.access_app,
+                module_name,
+                proc_name,
+                code,
+                persist_with_owner=True,
             ):
-                return False
+                return _fail("replace failed")
 
             event_prop_name = f"On{event_name}"
             # Live behavior (plan-098): event properties are exposed as
@@ -656,11 +672,19 @@ class AccessAdapter:
                 target_ctrl.Properties(event_prop_name).Value = "[Event Procedure]"
             return True
 
+        def on_error(exc: BaseException) -> bool:
+            logger.warning(
+                "set_control_event_procedure failed: design view work failed (%s)",
+                type(exc).__name__,
+            )
+            return False
+
         return self._with_design_view(
-            "form", form_name,
+            "form",
+            form_name,
             save_flag=1,
             work=work,
-            on_error=lambda exc: self._log_object_failure("form", "set_control_event_procedure", form_name, exc) or False,
+            on_error=on_error,
             default=False,
         )
 

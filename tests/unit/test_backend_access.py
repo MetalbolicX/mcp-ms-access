@@ -948,6 +948,292 @@ class TestVBAOperationsHappyPath:
             ("property", "OnClick", "[Event Procedure]"),
         ]
 
+    @staticmethod
+    def _form_with_control(control_name="TargetCtrl"):
+        control = MagicMock()
+        control.Name = control_name
+
+        class _Controls:
+            Count = 1
+
+            def __call__(self, index):
+                return control
+
+        form = MagicMock()
+        form.Controls = _Controls()
+        return form
+
+    def test_set_control_event_procedure_form_module_skips_module_save_and_form_close_persists(self):
+        events = []
+
+        class _FakeCodeModule:
+            def __init__(self):
+                self.text = ""
+
+            def ProcStartLine(self, name, kind):
+                if not self.text:
+                    raise RuntimeError("procedure missing")
+                return 1
+
+            def ProcCountLines(self, name, kind):
+                return len(self.text.splitlines())
+
+            def Lines(self, start, count):
+                return self.text
+
+            def AddFromString(self, code):
+                events.append(("write", code))
+                self.text += code
+
+            def DeleteLines(self, start, count):
+                self.text = ""
+
+            def InsertLines(self, start, code):
+                events.append(("write", code))
+                self.text = code
+
+        code_module = _FakeCodeModule()
+        component = MagicMock(Name="Form_SecretForm", CodeModule=code_module)
+        component.Type = 100  # vbext_ct_Document
+        project = MagicMock(VBComponents=[component])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        app = adapter._dispatcher.access_app
+
+        save_calls = []
+
+        def fail_document_module_save(obj_type, name):
+            save_calls.append((obj_type, name))
+            raise RuntimeError("The object 'Form_SecretForm' isn't open.")
+
+        app.DoCmd.Save.side_effect = fail_document_module_save
+        app.DoCmd.OpenForm = lambda name, view: events.append(("OpenForm", name, view))
+        app.DoCmd.Close = lambda ac_type, name, save_flag: events.append(("Close", ac_type, name, save_flag))
+        app.Screen = types.SimpleNamespace(ActiveForm=self._form_with_control("Button"))
+
+        code = 'Private Sub Button_Click()\n    MsgBox "persisted"\nEnd Sub'
+        result = adapter.set_control_event_procedure("SecretForm", "Button", "Click", code)
+
+        assert result is True
+        assert code_module.text == code
+        assert save_calls == []
+        assert events[0] == ("OpenForm", "SecretForm", 1)
+        assert events[-1] == ("Close", 2, "SecretForm", 1)
+
+    def test_add_vba_procedure_standard_module_save_failure_returns_false(self):
+        comp = MagicMock(Name="Module1")
+        comp.Type = 1
+        project = MagicMock(VBComponents=[comp])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        app = adapter._dispatcher.access_app
+        app.DoCmd.Save.side_effect = RuntimeError("save failed")
+
+        assert adapter.add_vba_procedure("Module1", "A", "Sub A()\nEnd Sub") is False
+        app.DoCmd.Save.assert_called_once_with(5, "Module1")
+
+    def test_set_vba_code_document_module_save_failure_returns_false_outside_design_view(self):
+        comp = MagicMock(Name="Form_SecretForm")
+        comp.Type = 100
+        project = MagicMock(VBComponents=[comp])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        app = adapter._dispatcher.access_app
+        app.DoCmd.Save.side_effect = RuntimeError("The object 'Form_SecretForm' isn't open.")
+
+        assert adapter.set_vba_code("Form_SecretForm", "Sub A()\nEnd Sub") is False
+        app.DoCmd.Save.assert_called_once_with(5, "Form_SecretForm")
+
+    def test_add_vba_procedure_document_module_save_failure_returns_false_outside_design_view(self):
+        comp = MagicMock(Name="Form_SecretForm")
+        comp.Type = 100
+        project = MagicMock(VBComponents=[comp])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        app = adapter._dispatcher.access_app
+        app.DoCmd.Save.side_effect = RuntimeError("The object 'Form_SecretForm' isn't open.")
+
+        assert adapter.add_vba_procedure("Form_SecretForm", "A", "Sub A()\nEnd Sub") is False
+        app.DoCmd.Save.assert_called_once_with(5, "Form_SecretForm")
+
+    def test_vba_replace_procedure_document_module_save_failure_returns_false_outside_design_view(self):
+        class _CodeModule:
+            def ProcStartLine(self, name, kind):
+                return 1
+
+            def ProcCountLines(self, name, kind):
+                return 2
+
+            def Lines(self, start, count):
+                return "Sub A()\nEnd Sub"
+
+            def DeleteLines(self, start, count):
+                pass
+
+            def InsertLines(self, start, code):
+                pass
+
+        comp = MagicMock(Name="Form_SecretForm", CodeModule=_CodeModule())
+        comp.Type = 100
+        project = MagicMock(VBComponents=[comp])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        app = adapter._dispatcher.access_app
+        app.DoCmd.Save.side_effect = RuntimeError("The object 'Form_SecretForm' isn't open.")
+
+        assert adapter.vba_replace_procedure("Form_SecretForm", "A", "Sub A()\n    x = 1\nEnd Sub") is False
+        app.DoCmd.Save.assert_called_once_with(5, "Form_SecretForm")
+
+    def test_set_control_event_procedure_form_not_found_warns_step_without_arguments(self, caplog):
+        adapter = AccessAdapter("test.accdb")
+        adapter._connected = True
+        disp = FakeDispatcher()
+        disp._started = True
+        adapter._dispatcher = disp
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](None)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub SecretControl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "SecretControl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "form not found" in warnings[0].lower()
+        for value in ("SecretForm", "SecretControl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
+    def test_set_control_event_procedure_control_not_found_warns_step_without_arguments(self, caplog):
+        adapter = AccessAdapter("test.accdb")
+        adapter._connected = True
+        disp = FakeDispatcher()
+        disp._started = True
+        adapter._dispatcher = disp
+        form = MagicMock()
+        form.Controls = types.SimpleNamespace(Count=0)
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](form)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub SecretControl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "SecretControl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "control not found" in warnings[0].lower()
+        for value in ("SecretForm", "SecretControl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
+    def test_set_control_event_procedure_vb_project_unavailable_warns_step(self, caplog):
+        adapter = AccessAdapter("test.accdb")
+        adapter._connected = True
+
+        class _NoVbeApp:
+            @property
+            def VBE(self):
+                raise RuntimeError("VBE unavailable")
+
+        disp = FakeDispatcher()
+        disp._started = True
+        disp._access_app = _NoVbeApp()
+        adapter._dispatcher = disp
+        form = self._form_with_control("TargetCtrl")
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](form)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub TargetCtrl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "TargetCtrl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "vb project unavailable" in warnings[0].lower()
+        for value in ("SecretForm", "TargetCtrl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
+    def test_set_control_event_procedure_component_missing_warns_step(self, caplog):
+        class _EmptyProject:
+            VBComponents = []
+
+        class _Projects:
+            Count = 1
+
+            def __call__(self, index):
+                return _EmptyProject()
+
+        class _VbeApp:
+            VBE = types.SimpleNamespace(VBProjects=_Projects())
+
+        adapter = AccessAdapter("test.accdb")
+        adapter._connected = True
+        disp = FakeDispatcher()
+        disp._started = True
+        disp._access_app = _VbeApp()
+        adapter._dispatcher = disp
+        form = self._form_with_control("TargetCtrl")
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](form)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub TargetCtrl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "TargetCtrl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "component missing" in warnings[0].lower()
+        for value in ("SecretForm", "TargetCtrl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
+    def test_set_control_event_procedure_add_failed_warns_step(self, caplog):
+        class _FailingAddCodeModule:
+            def ProcStartLine(self, name, kind):
+                raise RuntimeError("procedure missing")
+
+            def AddFromString(self, code):
+                raise RuntimeError("add failed")
+
+        component = MagicMock(Name="Form_SecretForm", CodeModule=_FailingAddCodeModule())
+        component.Type = 100
+        project = MagicMock(VBComponents=[component])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        form = self._form_with_control("TargetCtrl")
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](form)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub TargetCtrl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "TargetCtrl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "add failed" in warnings[0].lower()
+        for value in ("SecretForm", "TargetCtrl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
+    def test_set_control_event_procedure_replace_failed_warns_step(self, caplog):
+        class _FailingReplaceCodeModule:
+            def ProcStartLine(self, name, kind):
+                return 1
+
+            def ProcCountLines(self, name, kind):
+                return 3
+
+            def Lines(self, start, count):
+                return "Private Sub TargetCtrl_Click()\nEnd Sub"
+
+            def DeleteLines(self, start, count):
+                pass
+
+            def InsertLines(self, start, code):
+                raise RuntimeError("replace failed")
+
+        component = MagicMock(Name="Form_SecretForm", CodeModule=_FailingReplaceCodeModule())
+        component.Type = 100
+        project = MagicMock(VBComponents=[component])
+        adapter = self._make_connected_adapter_with_vb_project(project)
+        form = self._form_with_control("TargetCtrl")
+        adapter._with_design_view = lambda kind, name, **kwargs: kwargs["work"](form)
+        caplog.set_level(logging.WARNING)
+
+        code = 'Private Sub TargetCtrl_Click()\n    MsgBox "SECRET_CODE_BODY"\nEnd Sub'
+        assert adapter.set_control_event_procedure("SecretForm", "TargetCtrl", "Click", code) is False
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "replace failed" in warnings[0].lower()
+        for value in ("SecretForm", "TargetCtrl", "SECRET_CODE_BODY"):
+            assert value not in warnings[0]
+
     def test_module_exists_true(self):
 
         class _FakeVbComp:
