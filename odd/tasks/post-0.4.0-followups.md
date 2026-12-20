@@ -29,6 +29,14 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
   caller's request, no credential, no free exception text is added.
 - S6: unit tests pin each fix without Access; the live checks (`test_migration_e2e.py` 5/5,
   `test_form_lifecycle.py`, the four documentation tests) are run by the parent afterwards.
+- S7 (review R1-ERR-TEXT-PASSTHROUGH, user: "Also strip user and server names (recommended)"): migration
+  error text that reaches the caller (`upload_schema` per-table reasons, `transfer_data`, every
+  `_sanitize_error` call site) also strips user, server, host and database identity tokens
+  (`UID=`, `User=`, `User ID=`, `Server=`, `Host=`, `Data Source=`, `Database=`, `DBQ=` and the like, any
+  case), keeping the rest of the error's own words; passwords stay stripped.
+- S8 (review R1-PK-NAME-HEURISTIC, user: "Leave it, document the limit"): document that ODBC extraction
+  treats a unique index named `PrimaryKey` as the primary key, so a user index with that exact name on
+  non-key columns would become the target's primary key.
 
 ## Tasks
 
@@ -37,6 +45,7 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
 | T0 | - | parent inline, test-first | `98c71fd`, assess not due |
 | T1 | S1, S2, S6 | worker, test-first; native review (Risk: item 3, DDL written to targets changes) | `77c929f`, review-259b40c7bfdd377b approved |
 | T2 | S3, S4, S6 | worker, test-first; native review (Risk: item 1, VBA persistence) | `472a5c8`, review-68cf1ac3dedbd91a approved |
+| T4 | S7, S8 | worker (resumed T1), test-first; native review (Risk: item 2) | |
 | T3 | S5, S6 | worker, test-first; native review (Risk: item 2, privacy rule for diagnostics) | `20a0da9`, review-c498d5aaa3edb6b2 approved |
 
 ## Log
@@ -82,3 +91,5 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
   only passwords stripped, at every call site, so server/user/database names in driver errors reach the
   caller); WARNING R1-PK-NAME-HEURISTIC (a unique secondary index literally named `PrimaryKey` on
   non-key columns would become the target's primary key).
+- L9 User decisions on T1 advisories: "Also strip user and server names (recommended)" -> S7; "Leave it,
+  document the limit" -> S8; delivery "Merge and push after the fixes".
