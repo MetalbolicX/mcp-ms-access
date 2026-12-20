@@ -45,3 +45,10 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
   installed metadata now `0.4.0`, all six optional packages kept. Global tool before the gates:
   `ms-access-mcp v0.3.0` in `C:\Users\MetalbolicX\AppData\Roaming\uv\tools`. User: "Yes, install
   the candidate globally" for G1/G11 (roll back by reinstalling from tag `v0.3.0`).
+- L6 Operator gates (worker, 2026-12-18): G1, G4, G6-G11 GREEN; G5 green per file with the two pre-existing
+  0.3.0 reds (`test_migration_e2e` 4 failed/1 passed, `test_form_lifecycle` 1 failed); no orphan
+  MSACCESS.EXE; global tool 0.3.0 -> 0.4.0; fixture hash unchanged. Parent checks: G7 `success` means the
+  compile command was accepted (by design, `step5_qualify.py:161`, same as 0.3.0); stdio smoke checks a
+  fixed list of 20 core tools by name (21 total); 9 documentation/export integration files are opt-in
+  (`ACCESS_DOCUMENTATION_FIXTURES_TEST=1`) and were not run, as in 0.3.0 - both noted in the report.
+  Verdict GREEN for the release candidate.
