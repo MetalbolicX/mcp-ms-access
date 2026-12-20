@@ -481,6 +481,129 @@ class TestUploadSchemaFailureReasons:
         assert "hunter2" not in result.message
         assert "swordfish" not in result.message
 
+    def test_upload_schema_reason_strips_connection_identity_and_keeps_text(self, monkeypatch):
+        class FailingConnector:
+            def __init__(self):
+                self.disconnected = False
+
+            def table_exists(self, _table: str) -> bool:
+                return False
+
+            def create_table(self, _ddl: str) -> None:
+                raise RuntimeError("upload failed: server = db.example; uid = alice; PWD=secret; database = prod")
+
+            def insert_batch(self, _table: str, _columns: list[str], _rows: list[tuple]) -> int:
+                return 0
+
+            def rollback_table(self, _table: str) -> None:
+                pass
+
+            def disconnect(self) -> None:
+                self.disconnected = True
+
+            def count_rows(self, _table: str) -> int:
+                return 0
+
+        connector = FailingConnector()
+        schema = ExtractedSchema(source="source.accdb", tables=[self._table("Customers")])
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_args: Ok(data=connector))
+
+        result = use_cases.upload_schema("sqlite", "fake-connection", schema.model_dump(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "upload failed" in result.message
+        assert "***" in result.message
+        for secret in ("db.example", "alice", "secret", "prod"):
+            assert secret not in result.message
+
+    def test_upload_schema_reason_strips_all_connection_identity_keys(self, monkeypatch):
+        class FailingConnector:
+            connected = False
+
+            def table_exists(self, _table: str) -> bool:
+                return False
+
+            def create_table(self, _ddl: str) -> None:
+                raise RuntimeError(
+                    "create failed: UID=alice1;User=alice2;User ID=alice3;Username=alice4;"
+                    "Server=db.example;Host=host.example;Data Source=dsn.example;"
+                    "Database=prod;DBQ=querydb;Initial Catalog=catalogdb;Port=1433;PWD=secret"
+                )
+
+            def insert_batch(self, _table: str, _columns: list[str], _rows: list[tuple]) -> int:
+                return 0
+
+            def rollback_table(self, _table: str) -> None:
+                pass
+
+            def disconnect(self) -> None:
+                pass
+
+            def count_rows(self, _table: str) -> int:
+                return 0
+
+        connector = FailingConnector()
+        schema = ExtractedSchema(source="source.accdb", tables=[self._table("Orders")])
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_args: Ok(data=connector))
+
+        result = use_cases.upload_schema("sqlite", "fake-connection", schema.model_dump(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "create failed" in result.message
+        for secret in (
+            "alice1",
+            "alice2",
+            "alice3",
+            "alice4",
+            "db.example",
+            "host.example",
+            "dsn.example",
+            "prod",
+            "querydb",
+            "catalogdb",
+            "1433",
+            "secret",
+        ):
+            assert secret not in result.message
+
+    def test_upload_schema_reason_strips_url_dsn_identity_and_keeps_text(self, monkeypatch):
+        class FailingConnector:
+            connected = False
+
+            def table_exists(self, _table: str) -> bool:
+                return False
+
+            def create_table(self, _ddl: str) -> None:
+                raise RuntimeError("upload failed for postgresql://alice:secret@db.example:5432/prod: refused")
+
+            def insert_batch(self, _table: str, _columns: list[str], _rows: list[tuple]) -> int:
+                return 0
+
+            def rollback_table(self, _table: str) -> None:
+                pass
+
+            def disconnect(self) -> None:
+                pass
+
+            def count_rows(self, _table: str) -> int:
+                return 0
+
+        connector = FailingConnector()
+        schema = ExtractedSchema(source="source.accdb", tables=[self._table("Orders")])
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_args: Ok(data=connector))
+
+        result = use_cases.upload_schema("sqlite", "fake-connection", schema.model_dump(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "upload failed for" in result.message
+        assert "refused" in result.message
+        assert "***" in result.message
+        for secret in ("alice", "secret", "db.example", "prod"):
+            assert secret not in result.message
+
 
 class TestOdbcPrimaryKeyExtraction:
     """ODBC index metadata maps to primary-key columns, not index names."""
@@ -1054,6 +1177,76 @@ class TestTransferAdapterCapabilityAndSanitization:
         assert "transfer_data" in result.message
         assert "connect failed" in result.message
         assert "hunter2" not in result.message
+
+    def test_transfer_table_failure_strips_connection_identity_and_password(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class FailingQueryAdapter:
+            connected = False
+
+            def connect(self, db_path=None):
+                self.connected = True
+
+            def disconnect(self):
+                self.connected = False
+
+            def execute_query(self, sql):
+                raise RuntimeError("query failed: Server=db.example;UID=alice;PWD=secret;Database=prod")
+
+        monkeypatch.setattr(
+            migration_module.BackendSelector,
+            "get_adapter",
+            staticmethod(lambda _db_path: FailingQueryAdapter()),
+        )
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 0
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Ok)
+        job = migration_module._JOBS[result.data["job_id"]]
+        error = job.results[0].error
+        assert error is not None
+        assert "query failed" in error
+        assert "***" in error
+        for secret in ("db.example", "alice", "secret", "prod"):
+            assert secret not in error
+
+    def test_transfer_outer_failure_strips_url_dsn_identity_and_keeps_text(self, monkeypatch):
+        import ms_access_mcp.application.migration as migration_module
+
+        class FailingConnectAdapter:
+            connected = False
+
+            def connect(self, db_path=None):
+                raise RuntimeError("connect failed for postgresql://alice:secret@db.example:5432/prod")
+
+            def disconnect(self):
+                self.connected = False
+
+            def execute_query(self, sql):
+                return {"rows": []}
+
+        monkeypatch.setattr(
+            migration_module.BackendSelector,
+            "get_adapter",
+            staticmethod(lambda _db_path: FailingConnectAdapter()),
+        )
+        connector = FakeConnector("fake")
+        connector.count_rows = lambda table: 0
+        use_cases = MigrationUseCases()
+        monkeypatch.setattr(use_cases, "_get_connector", lambda *_: Ok(data=connector))
+
+        result = use_cases.transfer_data("fake", "connection", "source.accdb", self._schema_json(), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "transfer_data" in result.message
+        assert "connect failed for" in result.message
+        assert "***" in result.message
+        for secret in ("alice", "secret", "db.example", "prod"):
+            assert secret not in result.message
 
 
 class TestBaseConnectorRepr:

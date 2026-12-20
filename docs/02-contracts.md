@@ -574,6 +574,21 @@ fingerprint the server computed in that round, never a value taken from the clie
 tests: `tests/unit/test_migration_questions.py` and `tests/unit/test_overwrite_question.py`
 drive both protocols through a real in-memory client.
 
+## Migration behavior
+
+- **ODBC primary-key heuristic.** ODBC schema extraction treats a unique index
+  named `PrimaryKey` (case-insensitive, from the `SQLStatistics` fallback) as
+  the table's primary key, alongside `SQLPrimaryKeys` entries flagged
+  `is_primary`. A user-created unique index with that exact name on non-key
+  columns would therefore become the target's primary key; rename it before
+  migrating.
+- **Error sanitization.** `upload_schema` per-table reasons and `transfer_data`
+  errors keep the driver error text, with password tokens removed and
+  connection identity values (`UID`, `User`, `User ID`, `Username`, `Server`,
+  `Host`, `Data Source`, `Database`, `DBQ`, `Initial Catalog`, `Port`, and
+  URL-DSN userinfo/host/database) replaced with `***`
+  (`application/migration.py`).
+
 ## Credentials contract
 
 - **Password resolution** (`credentials.py:244-278`): local

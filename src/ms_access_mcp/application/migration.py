@@ -6,6 +6,7 @@ Module-level job tracker with uuid4().hex[:8] keys.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -146,13 +147,29 @@ def list_jobs() -> list[MigrationJob]:
 # Sanitizer
 # =============================================================================
 
+_IDENTITY_KEYS = r"(?:User\s+ID|Data\s+Source|Initial\s+Catalog|Username|Server|Host|Database|DBQ|Port|UID|User)"
+_IDENTITY_SEMICOLON_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])({_IDENTITY_KEYS})\s*=\s*(\{{[^}}]*\}}|\"[^\"]*\"|'[^']*'|[^;]*)(?=;)"
+)
+_IDENTITY_TOKEN_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_])({_IDENTITY_KEYS})\s*=\s*(\{{[^}}]*\}}|\"[^\"]*\"|'[^']*'|[^\s;,)\]}}]+)"
+)
+_URL_DSN_RE = re.compile(
+    r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|sqlserver|mssql(?:\+pyodbc)?|sqlite)://)[^\s'\"<>(),;]+"
+)
+
+
+def _sanitize_migration_text(text: str) -> str:
+    """Strip password and connection identity values while preserving error words."""
+    cleaned = strip_password(text)
+    cleaned = _IDENTITY_SEMICOLON_RE.sub(r"\1=***", cleaned)
+    cleaned = _IDENTITY_TOKEN_RE.sub(r"\1=***", cleaned)
+    return _URL_DSN_RE.sub(r"\1***", cleaned)
+
 
 def _sanitize_error(error: str, context: str | None = None) -> str:
-    """Strip credential tokens from error messages while preserving their text.
-
-    Never echo connection_string or other credential-related values.
-    """
-    cleaned = strip_password(error)
+    """Strip passwords and connection identity values, preserving the error text."""
+    cleaned = _sanitize_migration_text(error)
     if context is None:
         return cleaned
     return f"{context}: {cleaned}"
@@ -506,7 +523,7 @@ class MigrationUseCases:
                     tables_created.append(table.name)
                 except Exception as e:
                     tables_failed.append(table.name)
-                    failed_details.append(f"{table.name}: {strip_password(str(e))}")
+                    failed_details.append(f"{table.name}: {_sanitize_error(str(e))}")
 
             if tables_failed:
                 return _err(f"{len(tables_failed)} table(s) failed to create: {'; '.join(failed_details)}")
