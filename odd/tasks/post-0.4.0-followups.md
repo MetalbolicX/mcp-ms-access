@@ -45,7 +45,7 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
 | T0 | - | parent inline, test-first | `98c71fd`, assess not due |
 | T1 | S1, S2, S6 | worker, test-first; native review (Risk: item 3, DDL written to targets changes) | `77c929f`, review-259b40c7bfdd377b approved |
 | T2 | S3, S4, S6 | worker, test-first; native review (Risk: item 1, VBA persistence) | `472a5c8`, review-68cf1ac3dedbd91a approved |
-| T4 | S7, S8 | worker (resumed T1), test-first; native review (Risk: item 2) | |
+| T4 | S7, S8 | worker (resumed T1), test-first; native review (Risk: item 2) | `14fba11`, review-23e82d0798306fb6 approved; `89f200b` advisories, assess not due |
 | T3 | S5, S6 | worker, test-first; native review (Risk: item 2, privacy rule for diagnostics) | `20a0da9`, review-c498d5aaa3edb6b2 approved |
 
 ## Log
@@ -93,3 +93,11 @@ Branch `chore/post-0.4.0-followups` from main `c3cf300` (tag `v0.4.0`). T0 `98c7
   non-key columns would become the target's primary key).
 - L9 User decisions on T1 advisories: "Also strip user and server names (recommended)" -> S7; "Leave it,
   document the limit" -> S8; delivery "Merge and push after the fixes".
+- L10 T4 `14fba11`: `_sanitize_migration_text` (password strip, identity values -> `***`, URL DSNs ->
+  `scheme://***`) used by `_sanitize_error` and upload reasons; `errors.py` unchanged; docs
+  `docs/02-contracts.md` "Migration behavior". RED 5 failed, GREEN; unit 3065 passed; live migration 5/5.
+  review-23e82d0798306fb6 approved: WARNING R1-url-dsn-driver-suffix-gap, SUGGESTION
+  R1-identity-key-list-coverage. Parent fixed both inline in `89f200b` (driver suffix `+name` in the URL
+  scheme; keys DSN, FileDSN, DataSource, Servername, Address, Addr, WSID; docs list the covered forms and
+  say other URL schemes are not recognized): RED then GREEN; unit 3066 passed / 3 skipped; assess not due.
+  Merged to main and pushed per the user ("Merge and push after the fixes").
