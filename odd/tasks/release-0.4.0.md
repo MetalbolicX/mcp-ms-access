@@ -41,3 +41,7 @@ Branch `release/0.4.0` from main `55dfa82`; previous release tag `v0.3.0`.
 - L4 Native review (readability, escalated item 5): review-fbb4836d699b8887 approved. WARNING R2-001
   G2 labeled GREEN despite the format drift -> label reworded. SUGGESTION R2-002 CLI `--version` is
   hard-coded (derive from package metadata like serverInfo.version) -> not done, release scope.
+- L5 User: "Work on item 2" (run the nine operator gates). Parent ran `uv sync --locked --all-extras`:
+  installed metadata now `0.4.0`, all six optional packages kept. Global tool before the gates:
+  `ms-access-mcp v0.3.0` in `C:\Users\MetalbolicX\AppData\Roaming\uv\tools`. User: "Yes, install
+  the candidate globally" for G1/G11 (roll back by reinstalling from tag `v0.3.0`).
