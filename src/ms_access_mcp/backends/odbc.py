@@ -17,6 +17,8 @@ from ..errors import BackendCapabilityMismatchError, strip_password
 from ..models import (
     DatabaseStatistics,
     FieldInfo,
+    ForeignKeyInfo,
+    GenerateSqlResult,
     IndexInfo,
     QueryResult,
     TableInfo,
@@ -24,8 +26,55 @@ from ..models import (
 )
 from .crud_sql import build_delete, build_insert, build_update
 from .odbc_schema_reader import OdbcSchemaReader
+from .sql_generator import JetSqlGenerator
 
 logger = logging.getLogger(__name__)
+
+#: ODBC SQL type names from SQLColumns → the DAO type names JetSqlGenerator maps.
+_ODBC_TO_JET_TYPE: dict[str, str] = {
+    "BIT": "Boolean",
+    "TINYINT": "Byte",
+    "SMALLINT": "Integer",
+    "INTEGER": "Long Integer",
+    "BIGINT": "Long Integer",
+    "COUNTER": "Long Integer",
+    "REAL": "Single",
+    "FLOAT": "Double",
+    "DOUBLE": "Double",
+    "DECIMAL": "Decimal",
+    "NUMERIC": "Decimal",
+    "CURRENCY": "Currency",
+    "MONEY": "Currency",
+    "DATETIME": "Date/Time",
+    "DATE": "Date/Time",
+    "TIME": "Date/Time",
+    "VARCHAR": "Text",
+    "NVARCHAR": "Text",
+    "CHAR": "Text",
+    "LONGVARCHAR": "Memo",
+    "LONGCHAR": "Memo",
+    "MEMO": "Memo",
+    "BINARY": "Binary",
+    "VARBINARY": "Binary",
+    "LONGVARBINARY": "Binary",
+    "LONGBINARY": "Binary",
+    "GUID": "GUID",
+    "UNIQUEIDENTIFIER": "GUID",
+}
+
+
+def _odbc_field_to_jet(field: FieldInfo) -> FieldInfo:
+    """Translate one ODBC SQLColumns field into the DAO-compatible DDL model."""
+    raw_type = field.type.upper()
+    return FieldInfo(
+        name=field.name,
+        type=_ODBC_TO_JET_TYPE.get(raw_type, field.type),
+        size=field.size,
+        required=field.required,
+        allow_zero_length=field.allow_zero_length,
+        default_value=field.default_value,
+        is_autoincrement=raw_type == "COUNTER",
+    )
 
 
 class OdbcAdapter:
@@ -323,13 +372,14 @@ class OdbcAdapter:
                 column_name = getattr(row, "column_name", "") or ""
                 non_unique = getattr(row, "non_unique", None)
                 is_unique = False if non_unique is None else not bool(non_unique)
+                is_primary = is_unique and index_name.casefold() == "primarykey"
                 if column_name:
                     indexes.append(
                         IndexInfo(
                             name=index_name,
                             columns=[column_name],
                             is_unique=is_unique,
-                            is_primary=False,
+                            is_primary=is_primary,
                             ignore_nulls=False,
                         )
                     )
@@ -348,7 +398,7 @@ class OdbcAdapter:
                 if col:
                     pk_cols.append(col)
             cursor.close()
-            if pk_cols:
+            if pk_cols and not any(index.is_primary for index in indexes):
                 indexes.append(
                     IndexInfo(
                         name=pk_index_name,
@@ -537,9 +587,51 @@ class OdbcAdapter:
         """Return the unavailable ODBC table schema plan sentinel."""
         return ([], "unknown")
 
-    def generate_sql(self, output_path: str) -> dict:
-        """Return the unsupported SQL generation result."""
-        return {"success": False, "error": "Not implemented"}
+    def generate_sql(self, output_path: str) -> GenerateSqlResult:
+        """Generate Jet SQL DDL from ODBC catalog metadata.
+
+        Tables and columns come from SQLTables/SQLColumns. Primary keys come from
+        SQLPrimaryKeys when supported, or Access's unique SQLStatistics index
+        named ``PrimaryKey``. Access ODBC cannot expose foreign keys
+        (SQLForeignKeys is unsupported and MSysRelationships is unreadable), so
+        no FOREIGN KEY constraints are emitted when get_relationships() is empty.
+        """
+        if not self._connected or self._conn is None:
+            return GenerateSqlResult(success=False, error="Not connected")
+
+        try:
+            tables: list[TableInfo] = []
+            for table in self.get_tables():
+                tables.append(
+                    TableInfo(
+                        name=table.name,
+                        fields=[_odbc_field_to_jet(field) for field in table.fields],
+                        primary_key=list(table.primary_key),
+                    )
+                )
+            relationships = self.get_relationships()
+            foreign_keys = [
+                ForeignKeyInfo(
+                    name=relationship.name,
+                    columns=list(relationship.columns),
+                    foreign_table=relationship.foreign_table,
+                    foreign_columns=list(relationship.foreign_columns),
+                )
+                for relationship in relationships
+                if relationship.columns and relationship.foreign_columns
+            ]
+            statements = JetSqlGenerator(tables, relationships, foreign_keys).generate()
+            content = "\n".join(statements) + "\n"
+            with Path(output_path).open("w", encoding="utf-8") as f:
+                f.write(content)
+            return GenerateSqlResult(
+                success=True,
+                path=output_path,
+                statements=len(statements),
+                tables=len(tables),
+            )
+        except Exception as e:
+            return GenerateSqlResult(success=False, error=strip_password(str(e)))
 
     def get_database_statistics(self) -> DatabaseStatistics:
         """Return statistics derivable through ODBC, using DAO's result model.
