@@ -29,15 +29,19 @@ Branch `fix/xlsx-export` from main `ee16dbb`.
   removed if nothing else uses them.
 - S7 (user: "Yes, fix it here (recommended)"): `generate_sql` works on the `odbc` backend (today:
   `asdict() should be called on dataclass instances`); `dao` output does not change.
+- S8 (parent finding, follows S2): a query the backend reports as failed is an error in every export
+  format and writes no file; it was exported as an empty file with success.
+- S9 (user: "Installer includes it (recommended)"): `scripts/install.ps1` installs the `xlsx` extra.
 
 ## Tasks
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
 | T1 | S1-S4 | worker, live diagnosis then test-first; native review if due | `2c6b156` |
-| T2 | S5 | parent inline, test-first; native review (Risk: item 2, folder guard) | |
-| T3 | S6 | worker, test-first; native review if due | |
-| T4 | S7 | worker, test-first, separate commit | |
+| T2 | S5 | parent inline, test-first; native review (Risk: item 2, folder guard) | `91687c4`, review-e501e6695b094470 approved, no findings |
+| T3 | S6, S8 | worker, test-first; native review if due | `d840ad0` |
+| T4 | S7 | worker, test-first, separate commit | `4ee1e1c` |
+| T5 | S9 | parent inline, test-first | `4010999` |
 
 ## Log
 
@@ -71,3 +75,15 @@ Branch `fix/xlsx-export` from main `ee16dbb`.
   probe say yes, so the default backend moved from a clear "requires the access backend" error to 3251.
 - L8 User decisions: default-backend xlsx "Write the file with openpyxl (recommended)" -> S6;
   `generate_sql` on odbc "Yes, fix it here (recommended)" -> S7.
+- L9 T3/T4 (worker) plus parent corrections, each RED then GREEN: Decimal was written as text, now a number
+  (NaN/infinity as text); DAO dates were ISO text, now real dates through `execute_query(native_dates=True)`,
+  used only by xlsx (CSV, JSON and query results unchanged); time zones dropped; dates before 1899-12-30 as
+  text; `QueryResult(success=False)` was ignored by the export (S8).
+- L10 Live matrix on Northwind copies, always new files: auto/dao and odbc export csv, json, xlsx and SQL;
+  com exports xlsx and returns errors for csv/json ("does not support query_data") and SQL (raw
+  AttributeError text), as before. ODBC SQL: 8 tables, 6 primary keys, no foreign keys (the driver does not
+  expose relationships here); dao SQL byte-identical. Missing table: error in every format, no file left.
+  Unit 3107 passed / 3 skipped; live `test_export_xlsx.py` 6 passed, 0 skipped; fixture hash unchanged; no
+  Access left running.
+- L11 T5: Pester RED 19/1, GREEN 20/0; real `install.ps1 -NoRegister` run with isolated UV_TOOL_DIR and
+  UV_TOOL_BIN_DIR installed openpyxl 3.1.5; the user's global tool (0.4.0) was not touched.
