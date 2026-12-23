@@ -1062,7 +1062,7 @@ class DatabaseUseCases:
         Returns:
             Ok with rowcount, or Err
         """
-        if not is_path_allowed(output_path, self._allowed_dirs):
+        if not is_path_allowed(output_path, self._allowed_dirs, must_exist=False):
             return _err(f"Output path not allowed: {output_path}")
         adapter = self._get_adapter(connection_name)
         if adapter is None:
@@ -1394,7 +1394,7 @@ class DatabaseUseCases:
         Returns:
             Ok on success, or Err
         """
-        if not is_path_allowed(output_path, self._allowed_dirs):
+        if not is_path_allowed(output_path, self._allowed_dirs, must_exist=False):
             return _err(f"Output path not allowed: {output_path}")
         adapter = self._get_adapter(connection_name)
         if adapter is None:
