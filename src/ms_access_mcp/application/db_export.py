@@ -10,6 +10,7 @@ from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 from ..backends.access import AccessAdapter
 from ..errors import Err, Ok, Result, err, ok, operation_error
@@ -102,6 +103,43 @@ def _query_adapter(adapter: Any, sql: str) -> Result:
         return operation_error(e)
 
 
+def _staging_xlsx_path(target: Path) -> Path:
+    """Return a fresh, non-existing staging path beside ``target``."""
+    return target.absolute().parent / f".{target.name}.{uuid4().hex}.tmp.xlsx"
+
+
+def _cleanup_staging(staged: Path) -> None:
+    """Remove the temporary xlsx path we created; never the pre-existing target."""
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _finalize_staged_xlsx(
+    staged: Path,
+    target: Path,
+    output_path: str,
+    on_progress: ExportProgress | None,
+    affected: Any,
+) -> Result:
+    """Verify the staged xlsx is non-empty, then atomically replace the target."""
+    try:
+        size = staged.stat().st_size
+    except OSError:
+        size = None
+    if size is None or size == 0:
+        _cleanup_staging(staged)
+        return _err(f"xlsx export failed: file is empty or missing: {output_path}")
+    try:
+        staged.replace(target)
+    except Exception as exc:
+        _cleanup_staging(staged)
+        return operation_error(exc, "xlsx export failed")
+    _report_final_export_count(on_progress, affected)
+    return _ok(rowcount=affected)
+
+
 def export_data(
     adapter: Any,
     policy: Any,
@@ -146,20 +184,32 @@ def export_data(
 
     # xlsx routing: AccessAdapter uses DoCmd; probe-gated SQL fallback for DAO/ADO
     if format == "xlsx":
+        target = Path(output_path)
+        staged = _staging_xlsx_path(target)
         if isinstance(adapter, AccessAdapter):
-            affected = adapter.export_table_to_xlsx(table_or_query, output_path)
-            _report_final_export_count(on_progress, affected)
-            return _ok(rowcount=affected)
+            try:
+                affected = adapter.export_table_to_xlsx(
+                    table_or_query,
+                    str(staged),
+                    sheet_name=sheet_name_sanitized,
+                )
+            except Exception as exc:
+                _cleanup_staging(staged)
+                return operation_error(exc, "xlsx export failed")
+            return _finalize_staged_xlsx(staged, target, output_path, on_progress, affected)
         if IisamProviderProbe.is_excel_provider_registered():
             if sheet_name_sanitized is None:
                 return _err("Sheet name sanitization failed")
-            sql_result = _build_iisam_insert_sql(table_or_query, output_path, sheet_name_sanitized)
+            sql_result = _build_iisam_insert_sql(table_or_query, str(staged), sheet_name_sanitized)
             if isinstance(sql_result, Err):
                 return sql_result
             sql = sql_result.data  # type: ignore[union-attr]
-            affected = adapter.execute_raw_sql(sql)
-            _report_final_export_count(on_progress, affected)
-            return _ok(rowcount=affected)
+            try:
+                affected = adapter.execute_raw_sql(sql)
+            except Exception as exc:
+                _cleanup_staging(staged)
+                return operation_error(exc, "xlsx export failed")
+            return _finalize_staged_xlsx(staged, target, output_path, on_progress, affected)
         msg = (
             "xlsx export on this backend requires either the 'access' "
             "backend or the ACE Excel IISAM provider. Install Microsoft "

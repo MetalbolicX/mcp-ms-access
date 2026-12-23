@@ -165,6 +165,12 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
   - `update_data(..., where: str | None = None)` — WHERE clause **without**
     the `WHERE` keyword
   - `export_data(path, source, out, format ∈ {csv,json,xlsx}, sheet_name="Sheet1")`
+    — xlsx writes to a fresh temporary file beside `out`, verifies the result is
+    non-empty, then replaces `out` only on success; a missing or 0-byte result
+    returns an error ending `file is empty or missing: <out>` and a failed export
+    leaves an existing target (and its other sheets) untouched on failure. On
+    success an existing workbook is replaced wholesale by the new single-sheet
+    workbook; `sheet_name` is used as the worksheet name.
 
 ## MCP tool annotations
 

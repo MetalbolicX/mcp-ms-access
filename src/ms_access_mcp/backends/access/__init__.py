@@ -41,6 +41,9 @@ _COMPILE_CMD_IDS = [301, 206, 317, 232]
 # database is opened. Set before OpenCurrentDatabase on every read-only open.
 AUTOMATION_SECURITY_FORCE_DISABLE = 3
 
+# Access AcSpreadSheetType value for an .xlsx workbook (XML).
+AC_SPREADSHEET_TYPE_EXCEL12_XML = 10
+
 # Read-only intent for the Access COM open on this context. The session registry sets it
 # around the shared ``DatabaseUseCases.open_database`` call, because that opener is
 # backend-agnostic and must stay unchanged for ODBC/DAO (see S10's separate opt-in);
@@ -736,40 +739,46 @@ class AccessAdapter:
         """Set multiple properties of a form section. Returns dict of {property_name: success}."""
         return forms.set_form_section_properties(self._dispatcher, form_name, section_id, properties)
 
-    def export_table_to_xlsx(self, table_or_query: str, target_path: str) -> int:
+    def export_table_to_xlsx(self, table_or_query: str, target_path: str, sheet_name: str | None = None) -> int:
         """Export a table or query to an xlsx file via DoCmd.TransferSpreadsheet.
 
-        Uses Access's built-in export engine (acSpreadsheetTypeExcel12Xml = 14).
+        Uses Access's built-in export engine (acSpreadsheetTypeExcel12Xml = 10).
         This path does NOT require the ACE Excel IISAM provider — it uses the
         Access.Application COM object directly.
 
         Args:
             table_or_query: Name of the table or query to export.
             target_path: Absolute path to the output .xlsx file.
+            sheet_name: Optional worksheet name passed as the DoCmd Range argument.
 
         Returns:
-            Estimated row count (0 if RecordsAffected is not exposed post-call).
+            The exported data row count from Access ``DCount``, or 0 when Access
+            cannot report the count.
+
+        Raises:
+            Exception: COM export failures propagate to the caller instead of
+                being reported as a successful zero-row export.
 
         """
         if not self._dispatcher._started:
             return 0
 
         def _do() -> int:
+            app = self._dispatcher.access_app
+            args: list[Any] = [
+                1,  # acExport
+                AC_SPREADSHEET_TYPE_EXCEL12_XML,
+                table_or_query,
+                target_path,
+                True,  # hasfieldnames
+            ]
+            if sheet_name:
+                args.append(sheet_name)
+            app.DoCmd.TransferSpreadsheet(*args)
             try:
-                self._dispatcher.access_app.DoCmd.TransferSpreadsheet(
-                    1,  # acExport
-                    14,  # acSpreadsheetTypeExcel12Xml
-                    table_or_query,
-                    target_path,
-                    True,  # hasfieldnames
-                )
-                # Try to read records affected; if not exposed, return 0
-                try:
-                    return int(self._dispatcher.access_app.RecordsAffected)
-                except Exception:
-                    return 0
+                return int(app.DCount("*", table_or_query))
             except Exception as exc:
-                logger.debug("export_table_to_xlsx %s failed: %s", table_or_query, exc)
+                logger.debug("export_table_to_xlsx %s row count failed: %s", table_or_query, exc)
                 return 0
 
         return self._dispatcher.call(_do)

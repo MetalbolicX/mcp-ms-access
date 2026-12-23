@@ -267,7 +267,15 @@ class TestExportDataReportsProgress:
         """The xlsx path has no row loop in the server process: one adapter call, one report."""
         recorded: list[tuple[int, int | None, str]] = []
         adapter = MagicMock()
-        adapter.execute_raw_sql.return_value = 2
+
+        def _write_sql_export(sql: str) -> int:
+            marker = "DATABASE="
+            start = sql.index(marker) + len(marker)
+            end = sql.index("].", start)
+            Path(sql[start:end]).write_bytes(b"fake-xlsx")
+            return 2
+
+        adapter.execute_raw_sql.side_effect = _write_sql_export
         monkeypatch.setattr(
             db_export_module.IisamProviderProbe,
             "is_excel_provider_registered",

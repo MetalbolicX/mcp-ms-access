@@ -8,6 +8,7 @@ When absent, the DoCmd.TransferSpreadsheet path is used for Access backends.
 Registry keys checked:
   HKLM\\SOFTWARE\\Microsoft\\Office\\16.0\\Access Connectivity Engine\\Engines\\Excel
   HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Office\\16.0\\Access Connectivity Engine\\Engines\\Excel
+  HKLM\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\REGISTRY\\MACHINE\\Software\\Microsoft\\Office\\16.0\\Access Connectivity Engine\\Engines\\Excel
 
 Returns False on any exception (key absent, permissions, etc.).
 Result is memoized for the process lifetime.
@@ -20,6 +21,10 @@ import winreg
 # Registry path constants (Access Connectivity Engine Excel provider)
 _ACE_ENGINE_KEY = r"SOFTWARE\Microsoft\Office\16.0\Access Connectivity Engine\Engines\Excel"
 _ACE_ENGINE_KEY_WOW = r"SOFTWARE\WOW6432Node\Microsoft\Office\16.0\Access Connectivity Engine\Engines\Excel"
+_ACE_ENGINE_KEY_CLICK_TO_RUN = (
+    r"SOFTWARE\Microsoft\Office\ClickToRun\REGISTRY\MACHINE\Software\Microsoft\Office"
+    r"\16.0\Access Connectivity Engine\Engines\Excel"
+)
 
 
 class IisamProviderProbe:
@@ -50,6 +55,7 @@ class IisamProviderProbe:
         for hkey_root, sub_key in (
             (winreg.HKEY_LOCAL_MACHINE, _ACE_ENGINE_KEY),
             (winreg.HKEY_LOCAL_MACHINE, _ACE_ENGINE_KEY_WOW),
+            (winreg.HKEY_LOCAL_MACHINE, _ACE_ENGINE_KEY_CLICK_TO_RUN),
         ):
             try:
                 with winreg.OpenKey(hkey_root, sub_key, 0, winreg.KEY_READ):

@@ -1,12 +1,4 @@
-# PROBE VERDICT (2026-09-12, dev host):
-# HKLM\SOFTWARE\Microsoft\Office\16.0\Access Connectivity Engine\Engines\Excel
-# is ABSENT — ACE Excel IISAM provider NOT registered.
-# Decision: DoCmd is the primary path; SQL fallback is implemented but
-# integration-tested as skipif(probe=False) on this host.
-
-"""
-Tests for the xlsx capability probe.
-"""
+"""Tests for the xlsx capability probe."""
 
 from __future__ import annotations
 
@@ -14,69 +6,86 @@ import winreg
 
 import pytest
 
+_CLICK_TO_RUN_KEY = (
+    r"SOFTWARE\Microsoft\Office\ClickToRun\REGISTRY\MACHINE\Software\Microsoft\Office"
+    r"\16.0\Access Connectivity Engine\Engines\Excel"
+)
 
-def test_probe_returns_false_on_dev_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On this dev host the ACE Excel IISAM provider is not registered."""
+
+class _FakeHandle:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+def _reset_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     import ms_access_mcp.application.xlsx_capability as xlsx_capability
 
-    # Blow away any cached value so the test is deterministic
-    monkeypatch.delattr(xlsx_capability.IisamProviderProbe, "_cached", raising=False)
-
-    # Re-initialise _cached so getattr returns None again
-    xlsx_capability.IisamProviderProbe._cached = None
-
-    result = xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
-    assert result is False
+    monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", None)
 
 
-def test_probe_returns_true_when_registry_key_exists(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When the registry key is present, probe returns True."""
+def test_probe_returns_false_when_all_registry_keys_are_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All three engine locations are checked; none present returns False."""
+    _reset_probe(monkeypatch)
     import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-    # Blow away any cached value
-    monkeypatch.delattr(xlsx_capability.IisamProviderProbe, "_cached", raising=False)
 
     call_log: list[tuple[int, str]] = []
 
-    def fake_open_key(hkey: int, path: str, reserved: int = 0) -> object:
+    def fake_open_key(hkey: int, path: str, *args) -> object:
         call_log.append((hkey, path))
         raise FileNotFoundError("simulated key absent")
 
     monkeypatch.setattr(winreg, "OpenKey", fake_open_key)
 
-    # Patch so it finds the key — the probe returns False on any exception
-    # so we need to make it NOT raise. Patch both paths to return a fake handle.
-    class _FakeHandle:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def Close(self):
-            pass
+    result = xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
+    assert result is False
+    assert len(call_log) == 3
+    assert any(path == _CLICK_TO_RUN_KEY for _hkey, path in call_log)
+    assert all(hkey == winreg.HKEY_LOCAL_MACHINE for hkey, _path in call_log)
 
 
-    def fake_open_key_success(hkey: int, path: str, reserved: int = 0, *args) -> object:
-        if "Excel" in path and hkey == winreg.HKEY_LOCAL_MACHINE:
-            call_log.append((hkey, path))
+def test_probe_recognizes_click_to_run_engine_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Click-to-Run Office engine registration activates the probe."""
+    _reset_probe(monkeypatch)
+    import ms_access_mcp.application.xlsx_capability as xlsx_capability
+
+    seen: list[tuple[int, str]] = []
+
+    def fake_open_key(hkey: int, path: str, *args) -> object:
+        seen.append((hkey, path))
+        if path == _CLICK_TO_RUN_KEY and hkey == winreg.HKEY_LOCAL_MACHINE:
             return _FakeHandle()
         raise FileNotFoundError(f"key not found: {path}")
 
-    monkeypatch.setattr(winreg, "OpenKey", fake_open_key_success)
+    monkeypatch.setattr(winreg, "OpenKey", fake_open_key)
 
     result = xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
     assert result is True
-    # Verify both HKLM paths were checked
-    assert len(call_log) >= 1
+    assert (winreg.HKEY_LOCAL_MACHINE, _CLICK_TO_RUN_KEY) in seen
+
+
+def test_probe_returns_true_when_standard_registry_key_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A standard Access Connectivity Engine key still activates the probe."""
+    _reset_probe(monkeypatch)
+    import ms_access_mcp.application.xlsx_capability as xlsx_capability
+
+    def fake_open_key(hkey: int, path: str, *args) -> object:
+        if "Access Connectivity Engine\\Engines\\Excel" in path and "ClickToRun" not in path:
+            return _FakeHandle()
+        raise FileNotFoundError(f"key not found: {path}")
+
+    monkeypatch.setattr(winreg, "OpenKey", fake_open_key)
+
+    result = xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
+    assert result is True
 
 
 def test_probe_memoization(monkeypatch: pytest.MonkeyPatch) -> None:
     """Probe result is cached after first call."""
+    _reset_probe(monkeypatch)
     import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-    # Reset cached value to None to force a fresh probe
-    xlsx_capability.IisamProviderProbe._cached = None
 
     call_count = 0
 
@@ -92,16 +101,14 @@ def test_probe_memoization(monkeypatch: pytest.MonkeyPatch) -> None:
     xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
     xlsx_capability.IisamProviderProbe.is_excel_provider_registered()
 
-    # Only one actual registry call due to memoization
-    # (first call checks two paths -> call_count=2; subsequent calls hit cache)
-    assert call_count == 2  # 2 paths checked on first call, then cached
+    assert call_count == 3  # 3 paths checked on first call, then cached
 
 
 def test_probe_returns_false_on_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     """Probe returns False on any exception (permissions, absent key, etc.)."""
+    _reset_probe(monkeypatch)
     import ms_access_mcp.application.xlsx_capability as xlsx_capability
 
-    monkeypatch.delattr(xlsx_capability.IisamProviderProbe, "_cached", raising=False)
     monkeypatch.setattr(winreg, "OpenKey", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("simulated")))
 
     result = xlsx_capability.IisamProviderProbe.is_excel_provider_registered()

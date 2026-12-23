@@ -635,13 +635,17 @@ class FakeAccessAdapterForXlsx(AccessAdapter):
     """Fake AccessAdapter subclass so isinstance(adapter, AccessAdapter) returns True."""
 
     def __init__(self) -> None:
-        self._export_calls: list[tuple[str, str]] = []
+        self._export_calls: list[tuple[str, Path]] = []
+        self._sheet_names: list[str | None] = []
 
     def disconnect(self) -> None:
         pass
 
-    def export_table_to_xlsx(self, table_or_query: str, target_path: str) -> int:
-        self._export_calls.append((table_or_query, target_path))
+    def export_table_to_xlsx(self, table_or_query: str, target_path: str, sheet_name: str | None = None) -> int:
+        path = Path(target_path)
+        self._export_calls.append((table_or_query, path))
+        self._sheet_names.append(sheet_name)
+        path.write_bytes(b"fake-xlsx")
         return 5
 
 
@@ -661,6 +665,10 @@ class FakeDaoAdapterForXlsx:
 
     def execute_raw_sql(self, sql: str) -> int:
         self._sql_calls.append(sql)
+        marker = "DATABASE="
+        start = sql.index(marker) + len(marker)
+        end = sql.index("].", start)
+        Path(sql[start:end]).write_bytes(b"fake-xlsx")
         return 3
 
 
@@ -707,7 +715,10 @@ class TestExportDataXlsx:
             assert isinstance(result, Ok)
             assert result.rowcount == 5
             assert len(fake_adapter._export_calls) == 1
-            assert fake_adapter._export_calls[0] == ("Users", output_path)
+            called_table, staged_path = fake_adapter._export_calls[0]
+            assert called_table == "Users"
+            assert staged_path != output_path
+            assert staged_path.parent == output_path.parent
 
     def test_xlsx_via_docmd_uses_default_sheet_name(self) -> None:
         """Default sheet_name is 'Sheet1' when not specified."""
@@ -751,6 +762,7 @@ class TestExportDataXlsx:
 
             assert isinstance(result, Ok)
             assert result.rowcount == 5
+            assert fake_adapter._sheet_names == ["Data"]
 
     def test_xlsx_via_sql_fallback_when_probe_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With probe=True and DaoAdapter, IISAM SQL is generated."""
@@ -903,9 +915,13 @@ class TestExportDataXlsx:
             assert "ACE" in result.message or "access backend" in result.message.lower() or "IISAM" in result.message
             assert len(fake_dao._sql_calls) == 0  # Never called
 
-    def test_xlsx_odbc_always_returns_err(self) -> None:
-        """OdbcAdapter always returns BackendCapabilityMismatchError as Err."""
+    def test_xlsx_odbc_always_returns_err(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OdbcAdapter returns the provider-missing Err when the probe is False."""
         import tempfile
+
+        import ms_access_mcp.application.xlsx_capability as xlsx_capability
+
+        monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", False)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "output.xlsx"
