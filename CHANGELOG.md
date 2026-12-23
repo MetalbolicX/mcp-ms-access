@@ -4,7 +4,7 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
-## [0.4.1] - unreleased
+## [0.4.1] - 2026-12-23
 
 A bug-fix release. Exports, migrations and form event procedures had failures that
 0.4.0 reported as success or hid. Updating is recommended for everyone who uses them.

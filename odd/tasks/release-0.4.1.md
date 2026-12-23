@@ -33,3 +33,7 @@ Branch `release/0.4.1` from main `dcc7f23`.
   `dcc7f23`: openpyxl missing from the `dev` extra (`c512b94`; clean-environment CI steps green). The parent
   had not run that integration file after `77c929f`, nor a clean environment before pushing. From now on:
   tag only after GitHub CI is green on `main`.
+- L3 Native review of the release branch (readability, escalated item 5): review-3ddaf25c42d4fb78 approved;
+  wording and comment suggestions only (R2-001..R2-005), not applied.
+- L4 User: changelog "Approve: merge, push, tag when CI is green"; global tool "Yes, update it
+  (recommended)" after the tag.
