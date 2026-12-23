@@ -94,7 +94,7 @@ class TestSqliteConnectorIntegration:
                 pass
 
         monkeypatch.setattr(
-            migration_module, "_select_migration_adapter", lambda _path: Adapter()
+            migration_module, "_select_transfer_adapter", lambda _path: Adapter()
         )
         insert_batch = SqliteConnector.insert_batch
 
