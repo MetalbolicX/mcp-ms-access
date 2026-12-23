@@ -87,3 +87,8 @@ Branch `fix/xlsx-export` from main `ee16dbb`.
   Access left running.
 - L11 T5: Pester RED 19/1, GREEN 20/0; real `install.ps1 -NoRegister` run with isolated UV_TOOL_DIR and
   UV_TOOL_BIN_DIR installed openpyxl 3.1.5; the user's global tool (0.4.0) was not touched.
+- L12 Native review of the whole range `bae55b3..0e5c820` (risk, escalated item 1): review-e34dbe0f45fadc67
+  approved. SUGGESTION R1-odbc-gensql-backend-write (the ODBC adapter writes the SQL file without its own
+  folder check; every product path goes through the facade guard first). SUGGESTION
+  R1-xlsx-staging-leftover (a process killed mid-export can leave the hidden temporary workbook next to the
+  target, inside a folder the caller allowed). Neither changed.
