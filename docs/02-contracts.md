@@ -170,7 +170,19 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     returns an error ending `file is empty or missing: <out>` and a failed export
     leaves an existing target (and its other sheets) untouched on failure. On
     success an existing workbook is replaced wholesale by the new single-sheet
-    workbook; `sheet_name` is used as the worksheet name.
+    workbook; `sheet_name` is used as the worksheet name. The Access (`com`) route
+    uses `DoCmd.TransferSpreadsheet`; every other backend runs the same quoted
+    `SELECT` row source as CSV/JSON and streams the workbook with openpyxl in
+    write-only mode (optional `xlsx` extra). Without openpyxl the call returns an
+    error naming the `xlsx` extra and how to install it, before creating any file.
+    Numbers (including `Decimal`, so Currency columns can be summed), dates/times,
+    booleans and empty cells keep their workbook types; non-finite numbers, `bytes`
+    and any type openpyxl cannot bind are written as text via `str()` (matching CSV
+    and JSON's `default=str`), and so are dates before 1899-12-30, which Excel cannot
+    show. Time zones are dropped. Excel itself keeps 15 significant digits. Text starting with `=` is
+    stored as text, never as a formula. Characters illegal in xlsx return an error
+    and clean the staging file instead of leaving a partial workbook; more than
+    the 1,048,576-row worksheet limit (header included) returns a clear error.
 
 ## MCP tool annotations
 
@@ -423,7 +435,7 @@ other tool reports none — no `Context` parameter, no `notifications/progress`.
 | Tool | Reported | Granularity |
 |---|---|---|
 | `transfer_data` | yes (C4/S2) | one notification per transferred table, 1-based, `total` = number of tables, message naming the table (e.g. `Transferred Order Details (3/3)`) |
-| `export_data` | yes | rows written: CSV every 1000 rows plus the final count, JSON and xlsx once at the end; `total` = row count when the adapter reports one, otherwise omitted; message `Exported <n> rows`; a 0-row export sends nothing |
+| `export_data` | yes | rows written: CSV and non-Access xlsx stream every 1000 rows plus the final count, JSON and Access-xlsx once at the end; `total` = row count when the adapter reports one, otherwise omitted; message `Exported <n> rows`; a 0-row export sends nothing |
 | `maintenance_backup` | yes | bytes hashed over the copied file (about 20 steps plus the final), `total` = file size; then one per pruned backup on the same scale (`total` = size + pruned count); messages `Backed up <n> of <size> bytes`, `Pruned backup <name> (<i>/<n>)` |
 | `maintenance_salvage_database` | yes | one per table as its report comes back from the DAO copy (not live within a table), `total` = number of tables, message `Salvaged table <name> (<i>/<n>)` |
 | `documentation_render` | yes | one per output section (8 to 11 depending on options), message `Rendered the <section> section (<i>/<n>)` |

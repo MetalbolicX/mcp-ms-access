@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import cast
 
@@ -152,3 +153,12 @@ def test_salvage_tables_closes_recordsets_when_field_read_fails() -> None:
     assert second_table["error"] == "field read failed"
     assert opened
     assert all(recordset.close_calls == 1 for recordset in opened)
+
+
+def test_execute_query_returns_native_dates_only_on_request() -> None:
+    when = datetime(2023, 1, 1, 8, 30)
+    db = SimpleNamespace(OpenRecordset=lambda _sql: _Recordset([[when]]))
+    adapter = DaoAdapter("unused", dispatcher=cast(ComDispatcher, _Dispatcher(db)))
+
+    assert adapter.execute_query("SELECT value").rows == [{"field_0": "2023-01-01T08:30:00"}]
+    assert adapter.execute_query("SELECT value", native_dates=True).rows == [{"field_0": when}]

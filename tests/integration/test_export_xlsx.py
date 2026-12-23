@@ -1,12 +1,14 @@
-"""Integration tests for xlsx export via DoCmd.TransferSpreadsheet and IISAM SQL.
+"""Integration tests for xlsx export.
 
-Live tests run against a temporary copy of the Northwind fixture. The target is not
-pre-created except in the dedicated existing-target test. Content is verified with
-openpyxl: sheet name, header row and row count.
+Access uses DoCmd.TransferSpreadsheet; DAO and ODBC read rows through the backend
+and write the workbook with openpyxl. Live tests run against a temporary copy of
+the Northwind fixture. Content is verified with openpyxl: sheet name, header row,
+row count and typed values.
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import subprocess
 import tempfile
@@ -16,19 +18,11 @@ import pytest
 
 pytestmark = [
     pytest.mark.skipif(
-        __import__("os").name != "nt",
+        os.name != "nt",
         reason="Windows-only test",
     ),
     pytest.mark.com_integration,
 ]
-
-
-def _excel_provider_available() -> bool:
-    """Return True if the ACE Excel IISAM provider is registered (Windows only)."""
-    if os.name != "nt":
-        return False
-    from ms_access_mcp.application.xlsx_capability import IisamProviderProbe
-    return IisamProviderProbe.is_excel_provider_registered()
 
 
 _CUSTOMERS_HEADER = (
@@ -45,20 +39,61 @@ _CUSTOMERS_HEADER = (
     "Fax",
 )
 
+_ORDERS_HEADER = (
+    "OrderID",
+    "CustomerID",
+    "EmployeeID",
+    "OrderDate",
+    "RequiredDate",
+    "ShippedDate",
+    "ShipVia",
+    "Freight",
+    "ShipName",
+    "ShipCity",
+    "ShipRegion",
+    "ShipPostalCode",
+    "ShipCountry",
+)
+
 
 def _assert_customers_workbook(path: Path, sheet_name: str) -> None:
     openpyxl = pytest.importorskip("openpyxl")
-    workbook = openpyxl.load_workbook(path, read_only=True)
+    workbook = openpyxl.load_workbook(path, data_only=False)
     try:
         assert workbook.sheetnames == [sheet_name]
         sheet = workbook[sheet_name]
+        assert [cell.value for cell in sheet[1]] == list(_CUSTOMERS_HEADER)
+        assert all(cell.data_type == "s" for cell in sheet[1])
         rows = list(sheet.iter_rows(values_only=True))
+        assert len(rows) == 6, f"expected header + 5 Customers rows, got {len(rows)}"
+        assert sheet.max_row == 6
+        assert isinstance(rows[1][0], int) and rows[1][0] == 1
+        assert sheet.cell(row=2, column=1).data_type == "n"
+        assert isinstance(rows[1][1], str) and rows[1][1] == "Alfreds Futterkiste"
+        assert sheet.cell(row=2, column=2).data_type == "s"
+        assert rows[1][6] is None, "empty Region cell must stay empty"
+        assert rows[2][0] == 2
     finally:
         workbook.close()
-    assert len(rows) == 6, f"expected header + 5 Customers rows, got {len(rows)}"
-    assert rows[0] == _CUSTOMERS_HEADER
-    assert rows[1][0] == 1
-    assert rows[1][1] == "Alfreds Futterkiste"
+
+
+def _assert_orders_workbook(path: Path, sheet_name: str) -> None:
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.load_workbook(path, data_only=False)
+    try:
+        assert workbook.sheetnames == [sheet_name]
+        sheet = workbook[sheet_name]
+        assert [cell.value for cell in sheet[1]] == list(_ORDERS_HEADER)
+        assert sheet.max_row == 7, "expected header + 6 Orders rows"
+        assert isinstance(sheet["A2"].value, int) and sheet["A2"].value == 1
+        assert sheet["A2"].data_type == "n"
+        assert sheet["B2"].value is None
+        assert sheet["D2"].value == datetime.datetime(2023, 1, 1)
+        assert sheet["D2"].data_type == "d"
+        assert sheet["H2"].value == 32.38
+        assert sheet["H2"].data_type == "n"
+    finally:
+        workbook.close()
 
 
 def _export_customers(
@@ -102,6 +137,24 @@ def _export_customers(
         adapter.disconnect()
 
 
+def _export_with_adapter(adapter, tmp_db_copy: str, target: Path, table: str, sheet_name: str):
+    from ms_access_mcp.application import db_export
+
+    adapter.connect(tmp_db_copy)
+    try:
+        return db_export.export_data(
+            adapter,
+            policy=None,
+            allowed_dirs=[target.parent],
+            table_or_query=table,
+            output_path=str(target),
+            format="xlsx",
+            sheet_name=sheet_name,
+        )
+    finally:
+        adapter.disconnect()
+
+
 def _assert_no_orphan_access() -> None:
     result_proc = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq MSACCESS.EXE"],
@@ -115,10 +168,6 @@ def _assert_no_orphan_access() -> None:
 class TestExportXlsx:
     """Test xlsx export end-to-end."""
 
-    @pytest.mark.skipif(
-        not _excel_provider_available(),
-        reason="ACE Excel IISAM provider not registered",
-    )
     def test_docmd_export_roundtrip(self, temp_db_copy: str) -> None:
         """DoCmd.TransferSpreadsheet creates a valid xlsx with the expected rows."""
         pytest.importorskip("win32com")
@@ -137,10 +186,6 @@ class TestExportXlsx:
 
         _assert_no_orphan_access()
 
-    @pytest.mark.skipif(
-        not _excel_provider_available(),
-        reason="ACE Excel IISAM provider not registered",
-    )
     def test_docmd_export_custom_sheet_name(self, temp_db_copy: str) -> None:
         """Custom sheet name is used and the exported content is valid."""
         pytest.importorskip("win32com")
@@ -159,10 +204,6 @@ class TestExportXlsx:
 
         _assert_no_orphan_access()
 
-    @pytest.mark.skipif(
-        not _excel_provider_available(),
-        reason="ACE Excel IISAM provider not registered",
-    )
     def test_docmd_export_overwrites_existing_target(self, temp_db_copy: str) -> None:
         """Dedicated existing-target test: 0-byte placeholder and workbook with other sheets."""
         pytest.importorskip("win32com")
@@ -205,9 +246,62 @@ class TestExportXlsx:
 
         _assert_no_orphan_access()
 
-    def test_sql_fallback_skipif_no_provider(self) -> None:
-        """SQL fallback integration: skipped on hosts without ACE Excel provider."""
-        pytest.skip(
-            reason=f"ACE Excel IISAM provider not registered on this host "
-            f"(probe={_excel_provider_available()})",
-        )
+    def test_dao_export_roundtrip(self, temp_db_copy: str) -> None:
+        """DAO reads rows through the backend and openpyxl writes the workbook."""
+        pytest.importorskip("win32com")
+        from ms_access_mcp.backends.dao import DaoAdapter
+        from ms_access_mcp.errors import Ok
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xlsx_path = Path(tmpdir) / "dao.xlsx"
+
+            result = _export_with_adapter(
+                DaoAdapter(temp_db_copy), temp_db_copy, xlsx_path, "Customers", "CustomersData"
+            )
+
+            assert isinstance(result, Ok), f"export_data failed: {result.message}"
+            assert result.rowcount == 5
+            assert xlsx_path.stat().st_size > 0
+            _assert_customers_workbook(xlsx_path, "CustomersData")
+
+        _assert_no_orphan_access()
+
+    def test_odbc_export_roundtrip(self, temp_db_copy: str) -> None:
+        """ODBC reads rows through the backend and openpyxl writes the workbook."""
+        pytest.importorskip("pyodbc")
+        from ms_access_mcp.backends.odbc import OdbcAdapter
+        from ms_access_mcp.errors import Ok
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xlsx_path = Path(tmpdir) / "odbc.xlsx"
+
+            result = _export_with_adapter(
+                OdbcAdapter(temp_db_copy), temp_db_copy, xlsx_path, "Customers", "OdbcData"
+            )
+
+            assert isinstance(result, Ok), f"export_data failed: {result.message}"
+            assert result.rowcount == 5
+            assert xlsx_path.stat().st_size > 0
+            _assert_customers_workbook(xlsx_path, "OdbcData")
+
+        _assert_no_orphan_access()
+
+    def test_odbc_export_preserves_date_and_decimal_types(self, temp_db_copy: str) -> None:
+        """ODBC dates stay dates and Currency (Decimal) values stay numbers."""
+        pytest.importorskip("pyodbc")
+        from ms_access_mcp.backends.odbc import OdbcAdapter
+        from ms_access_mcp.errors import Ok
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xlsx_path = Path(tmpdir) / "odbc_orders.xlsx"
+
+            result = _export_with_adapter(
+                OdbcAdapter(temp_db_copy), temp_db_copy, xlsx_path, "Orders", "OrdersData"
+            )
+
+            assert isinstance(result, Ok), f"export_data failed: {result.message}"
+            assert result.rowcount == 6
+            assert xlsx_path.stat().st_size > 0
+            _assert_orders_workbook(xlsx_path, "OrdersData")
+
+        _assert_no_orphan_access()

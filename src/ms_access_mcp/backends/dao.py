@@ -341,12 +341,20 @@ class DaoAdapter:
     # Row CRUD via DAO
     # -------------------------------------------------------------------------- #
 
-    def execute_query(self, sql: str, params: list | None = None, limit: int | None = None) -> QueryResult:
+    def execute_query(
+        self,
+        sql: str,
+        params: list | None = None,
+        limit: int | None = None,
+        native_dates: bool = False,
+    ) -> QueryResult:
         """Execute a SQL SELECT via DAO OpenRecordset with an optional row limit.
 
         DAO cannot bind parameters. Any non-empty ``params`` fails closed with an
         explicit error directing callers to the ODBC backend, before any SQL runs;
         ``None`` and ``[]`` keep the existing no-parameter behavior.
+
+        Dates are returned as ISO text; ``native_dates=True`` returns them as dates.
         """
         if params:
             return QueryResult(
@@ -398,7 +406,7 @@ class DaoAdapter:
                     row = {
                         col: (
                             val.isoformat()
-                            if val is not None and hasattr(val, "strftime")
+                            if not native_dates and val is not None and hasattr(val, "strftime")
                             else val
                         )
                         for col, val in ((columns[i], rs.Fields(i).Value) for i in range(len(columns)))

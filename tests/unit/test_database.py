@@ -18,6 +18,7 @@ from ms_access_mcp.models import (
     FieldInfo,
     IndexInfo,
     ObjectMetadata,
+    QueryResult,
     RelationshipInfo,
     TableInfo,
 )
@@ -649,45 +650,21 @@ class FakeAccessAdapterForXlsx(AccessAdapter):
         return 5
 
 
-class FakeDaoAdapterForXlsx:
-    """Fake DaoAdapter that captures execute_raw_sql calls for IISAM SQL."""
+class _FakeRowsAdapterForXlsx:
+    """Non-Access adapter exposing query rows through execute_query."""
 
-    def __init__(self):
-        self.connected = False
-        self._sql_calls: list[str] = []
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.sqls: list[str] = []
 
-    def connect(self, db_path: str) -> bool:
-        self.connected = True
-        return True
-
-    def disconnect(self) -> None:
-        self.connected = False
-
-    def execute_raw_sql(self, sql: str) -> int:
-        self._sql_calls.append(sql)
-        marker = "DATABASE="
-        start = sql.index(marker) + len(marker)
-        end = sql.index("].", start)
-        Path(sql[start:end]).write_bytes(b"fake-xlsx")
-        return 3
-
-
-class FakeOdbcAdapterForXlsx:
-    """Fake OdbcAdapter that raises BackendCapabilityMismatchError."""
-
-    def __init__(self):
-        self.connected = False
-
-    def connect(self, db_path: str) -> bool:
-        self.connected = True
-        return True
-
-    def disconnect(self) -> None:
-        self.connected = False
-
-    def execute_raw_sql(self, sql: str) -> int:
-        from ms_access_mcp.errors import BackendCapabilityMismatchError
-        raise BackendCapabilityMismatchError("ODBC backend execute_raw_sql is not supported.")
+    def execute_query(self, sql: str, params=None, limit=None) -> QueryResult:
+        self.sqls.append(sql)
+        return QueryResult(
+            success=True,
+            rows=self.rows,
+            count=len(self.rows),
+            columns=list(self.rows[0]) if self.rows else [],
+        )
 
 
 class TestExportDataXlsx:
@@ -764,50 +741,50 @@ class TestExportDataXlsx:
             assert result.rowcount == 5
             assert fake_adapter._sheet_names == ["Data"]
 
-    def test_xlsx_via_sql_fallback_when_probe_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """With probe=True and DaoAdapter, IISAM SQL is generated."""
+    def test_xlsx_non_access_adapter_writes_via_openpyxl(self) -> None:
+        """A non-Access adapter reads rows through query_data/execute_query and writes openpyxl."""
         import tempfile
 
-        import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-        monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", True)
+        import openpyxl
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "output.xlsx"
-            Path(output_path).touch()
             db = DatabaseUseCases(readonly=False, allowed_dirs=[Path(tmpdir)])
-            fake_dao = FakeDaoAdapterForXlsx()
+            fake_dao = _FakeRowsAdapterForXlsx([{"id": 1, "name": "Ada"}, {"id": 2, "name": "Grace"}])
             db._connections["test_dao"] = fake_dao
 
             result = db.export_data(
                 "Users",
                 output_path,
                 format="xlsx",
-                sheet_name="Sheet1",
+                sheet_name="Data",
                 connection_name="test_dao",
             )
 
             assert isinstance(result, Ok)
-            assert result.rowcount == 3
-            assert len(fake_dao._sql_calls) == 1
-            sql = fake_dao._sql_calls[0]
-            assert sql.startswith("INSERT INTO [Excel 12.0;HDR=YES;DATABASE=")
-            assert "].[Sheet1$]" in sql
-            assert "SELECT " in sql  # build_select output
+            assert result.rowcount == 2
+            assert fake_dao.sqls == ["SELECT * FROM [Users]"]
+            workbook = openpyxl.load_workbook(output_path)
+            try:
+                assert workbook.sheetnames == ["Data"]
+                assert [[cell.value for cell in row] for row in workbook["Data"].iter_rows()] == [
+                    ["id", "name"],
+                    [1, "Ada"],
+                    [2, "Grace"],
+                ]
+            finally:
+                workbook.close()
 
-    def test_xlsx_sheet_name_trailing_dollar_stripped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_xlsx_sheet_name_trailing_dollar_stripped(self) -> None:
         """Trailing $ in sheet name is stripped automatically."""
         import tempfile
 
-        import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-        monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", True)
+        import openpyxl
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "output.xlsx"
-            Path(output_path).touch()
             db = DatabaseUseCases(readonly=False, allowed_dirs=[Path(tmpdir)])
-            fake_dao = FakeDaoAdapterForXlsx()
+            fake_dao = _FakeRowsAdapterForXlsx([{"id": 1}])
             db._connections["test_dao"] = fake_dao
 
             result = db.export_data(
@@ -819,8 +796,11 @@ class TestExportDataXlsx:
             )
 
             assert isinstance(result, Ok)
-            sql = fake_dao._sql_calls[0]
-            assert "].[Data$]" in sql  # $ added by SQL builder after sanitization
+            workbook = openpyxl.load_workbook(output_path)
+            try:
+                assert workbook.sheetnames == ["Data"]
+            finally:
+                workbook.close()
 
     def test_xlsx_sheet_name_rejects_bracket(self) -> None:
         """Sheet name with ] is rejected before any adapter call."""
@@ -889,56 +869,36 @@ class TestExportDataXlsx:
             assert isinstance(result, Err)
             assert len(fake_adapter._export_calls) == 0
 
-    def test_xlsx_dao_no_provider_returns_err(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """DaoAdapter without ACE provider returns BackendCapabilityMismatchError as Err."""
+    def test_xlsx_odbc_adapter_uses_same_openpyxl_route(self) -> None:
+        """An ODBC-like adapter also writes xlsx through the backend row source."""
         import tempfile
 
-        import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-        monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", False)
+        import openpyxl
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "output.xlsx"
-            Path(output_path).touch()
             db = DatabaseUseCases(readonly=False, allowed_dirs=[Path(tmpdir)])
-            fake_dao = FakeDaoAdapterForXlsx()
-            db._connections["test_dao"] = fake_dao
-
-            result = db.export_data(
-                "Users",
-                output_path,
-                format="xlsx",
-                connection_name="test_dao",
-            )
-
-            assert isinstance(result, Err)
-            assert "ACE" in result.message or "access backend" in result.message.lower() or "IISAM" in result.message
-            assert len(fake_dao._sql_calls) == 0  # Never called
-
-    def test_xlsx_odbc_always_returns_err(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """OdbcAdapter returns the provider-missing Err when the probe is False."""
-        import tempfile
-
-        import ms_access_mcp.application.xlsx_capability as xlsx_capability
-
-        monkeypatch.setattr(xlsx_capability.IisamProviderProbe, "_cached", False)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / "output.xlsx"
-            Path(output_path).touch()
-            db = DatabaseUseCases(readonly=False, allowed_dirs=[Path(tmpdir)])
-            fake_odbc = FakeOdbcAdapterForXlsx()
+            fake_odbc = _FakeRowsAdapterForXlsx([{"id": 7, "name": "ODBC"}])
             db._connections["test_odbc"] = fake_odbc
 
             result = db.export_data(
-                "Users",
+                "Customers",
                 output_path,
                 format="xlsx",
                 connection_name="test_odbc",
             )
 
-            assert isinstance(result, Err)
-            assert "ACE" in result.message or "access backend" in result.message.lower() or "IISAM" in result.message
+            assert isinstance(result, Ok)
+            assert result.rowcount == 1
+            assert fake_odbc.sqls == ["SELECT * FROM [Customers]"]
+            workbook = openpyxl.load_workbook(output_path)
+            try:
+                assert [[cell.value for cell in row] for row in workbook.active.iter_rows()] == [
+                    ["id", "name"],
+                    [7, "ODBC"],
+                ]
+            finally:
+                workbook.close()
 
     def test_csv_and_json_still_work(self) -> None:
         """CSV and JSON export paths remain unchanged (no xlsx dependency)."""

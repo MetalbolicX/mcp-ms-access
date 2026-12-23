@@ -45,7 +45,6 @@ import pytest
 from mcp.client import Client
 from mcp.server.mcpserver import Context
 
-from ms_access_mcp.application import db_export as db_export_module
 from ms_access_mcp.application.db_export import export_data
 from ms_access_mcp.application.maintenance import MaintenanceUseCases
 from ms_access_mcp.errors import Ok
@@ -263,27 +262,12 @@ class TestExportDataReportsProgress:
         assert recorded == [(3, 3, "Exported 3 rows")]
         assert len(json.loads(output_path.read_text(encoding="utf-8"))) == 3
 
-    def test_xlsx_export_reports_its_single_row_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        """The xlsx path has no row loop in the server process: one adapter call, one report."""
+    def test_xlsx_export_reports_its_single_row_count(self, tmp_path: Path):
+        """The non-Access xlsx path streams rows and reports the final row count."""
         recorded: list[tuple[int, int | None, str]] = []
-        adapter = MagicMock()
-
-        def _write_sql_export(sql: str) -> int:
-            marker = "DATABASE="
-            start = sql.index(marker) + len(marker)
-            end = sql.index("].", start)
-            Path(sql[start:end]).write_bytes(b"fake-xlsx")
-            return 2
-
-        adapter.execute_raw_sql.side_effect = _write_sql_export
-        monkeypatch.setattr(
-            db_export_module.IisamProviderProbe,
-            "is_excel_provider_registered",
-            lambda: True,
-        )
 
         result = export_data(
-            adapter,
+            _ExportAdapter(_rows(2), count=2),
             policy=None,
             allowed_dirs=[tmp_path],
             table_or_query="Users",
@@ -293,6 +277,7 @@ class TestExportDataReportsProgress:
         )
 
         assert isinstance(result, Ok)
+        assert result.rowcount == 2
         assert recorded == [(2, 2, "Exported 2 rows")]
 
     def test_without_a_callback_the_export_is_unchanged(self, tmp_path: Path):

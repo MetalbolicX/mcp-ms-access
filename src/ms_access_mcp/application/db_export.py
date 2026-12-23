@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import csv
+import datetime as _datetime
 import inspect
 import json
-import os
+import math
+import re
 from collections.abc import Callable
+from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -16,7 +19,6 @@ from ..backends.access import AccessAdapter
 from ..errors import Err, Ok, Result, err, ok, operation_error
 from ..models import QueryResult
 from .sql_builder import build_select
-from .xlsx_capability import IisamProviderProbe
 
 _ok = ok
 _err = err
@@ -27,6 +29,30 @@ ExportProgress = Callable[[int, int | None, str], None]
 
 #: S2: at most one ``notifications/progress`` per this many rows written, plus a final one.
 _EXPORT_PROGRESS_EVERY_ROWS = 1000
+
+#: Excel worksheet row limit, including the header row.
+_XLSX_MAX_ROWS = 1_048_576
+
+#: Characters openpyxl rejects in worksheet cells (the xlsx specification's forbidden range).
+_XLSX_ILLEGAL_CHARACTERS_RE = re.compile(r"[\000-\010]|[\013-\014]|[\016-\037]")
+
+#: Types openpyxl stores natively with their original type; every other value is written
+#: as text via ``str(value)``, matching the CSV route and JSON's ``default=str``.
+_XLSX_NATIVE_TYPES = (
+    bool,
+    int,
+    float,
+    Decimal,
+    str,
+    _datetime.datetime,
+    _datetime.date,
+    _datetime.time,
+    _datetime.timedelta,
+)
+
+
+class _XlsxRowLimitError(Exception):
+    """Internal signal that an export exceeds the worksheet row limit."""
 
 
 @cache
@@ -59,26 +85,11 @@ def _sanitize_sheet_name(name: str) -> Result:
     return _ok(sanitized)
 
 
-def _build_iisam_insert_sql(table_or_query: str, output_path: str, sheet_name: str) -> Result:
-    """Build the IISAM INSERT INTO SQL for xlsx export.
+def _query_adapter(adapter: Any, sql: str, *, native_dates: bool = False) -> Result:
+    """Execute a SELECT on the adapter and return rows.
 
-    Returns: INSERT INTO [Excel 12.0;HDR=YES;DATABASE=<abs>].[<sheet>$] <select>
-
-    Returns Err if output_path contains ';', '"', or ']' — connection-string
-    injection and bracket-escape vectors in the DATABASE= segment.
+    ``native_dates`` asks an adapter that renders dates as ISO text (DAO) for real dates.
     """
-    if any(ch in os.fspath(output_path) for ch in (';', '"', "]")):
-        return _err(
-            f"Output path must not contain ';', '\"' or ']' characters "
-            f"(connection-string / bracket-escape vectors in the DATABASE= segment). Got: {output_path!r}"
-        )
-    abs_path = str(Path(output_path).absolute())
-    select_clause = build_select(table_or_query, None, None, None)
-    return _ok(f"INSERT INTO [Excel 12.0;HDR=YES;DATABASE={abs_path}].[{sheet_name}$] {select_clause}")
-
-
-def _query_adapter(adapter: Any, sql: str) -> Result:
-    """Execute a SELECT on the adapter and return rows."""
     try:
         method = getattr(adapter, "query_data", None) or getattr(adapter, "execute_query", None)
         if method is None:
@@ -89,8 +100,12 @@ def _query_adapter(adapter: Any, sql: str) -> Result:
             kwargs["params"] = None
         if "limit" in sig.parameters:
             kwargs["limit"] = None
+        if native_dates and "native_dates" in sig.parameters:
+            kwargs["native_dates"] = True
         result = method(sql, **kwargs)
         if isinstance(result, QueryResult):
+            if not result.success:
+                return _err(result.error or "query failed")
             return _ok(data=result.rows, rowcount=result.count)
         if isinstance(result, dict):
             if "rows" in result:
@@ -101,6 +116,27 @@ def _query_adapter(adapter: Any, sql: str) -> Result:
         return _ok(data=result, rowcount=len(result) if result else 0)
     except Exception as e:
         return operation_error(e)
+
+
+def _fetch_rows(adapter: Any, table_or_query: str, *, native_dates: bool = False) -> Result:
+    """Shared row source for CSV, JSON and openpyxl exports (quoted SELECT)."""
+    try:
+        sql = build_select(table_or_query, None, None, None)
+        return _query_adapter(adapter, sql, native_dates=native_dates)
+    except Exception as exc:
+        return operation_error(exc)
+
+
+def _import_openpyxl() -> Result:
+    """Import openpyxl lazily and explain the optional extra when it is absent."""
+    try:
+        import openpyxl
+    except ImportError:
+        return _err(
+            "xlsx export requires the optional 'xlsx' extra (openpyxl). "
+            'Install it with: pip install "ms-access-mcp[xlsx]" (or uv sync --extra xlsx)'
+        )
+    return _ok(openpyxl)
 
 
 def _staging_xlsx_path(target: Path) -> Path:
@@ -116,12 +152,140 @@ def _cleanup_staging(staged: Path) -> None:
         pass
 
 
+def _discard_write_only_worksheet(worksheet: Any) -> None:
+    """Release an openpyxl write-only worksheet's temporary file after a failure."""
+    rows_generator = getattr(worksheet, "_rows", None)
+    if rows_generator is not None:
+        try:
+            rows_generator.close()
+        except Exception:
+            pass
+    writer = getattr(worksheet, "_writer", None)
+    if writer is None:
+        return
+    for method_name in ("close", "cleanup"):
+        method = getattr(writer, method_name, None)
+        if method is not None:
+            try:
+                method()
+            except Exception:
+                pass
+
+
+#: Excel's day zero, which is also the date Access gives to a time-only value.
+_XLSX_FIRST_DATE = (1899, 12, 30)
+
+
+def _xlsx_cell_value(value: Any) -> Any:
+    """Keep native workbook types; stringify unsupported types like CSV/JSON."""
+    if isinstance(value, float | Decimal) and not math.isfinite(value):
+        return str(value)  # NaN and infinity have no xlsx number form
+    if isinstance(value, _datetime.datetime):
+        value = value.replace(tzinfo=None)  # xlsx has no time zones; Access stores wall-clock time
+    if isinstance(value, _datetime.date) and value.timetuple()[:3] < _XLSX_FIRST_DATE:
+        return value.isoformat()  # Excel cannot show earlier dates
+    if value is None or isinstance(value, _XLSX_NATIVE_TYPES):
+        return value
+    return str(value)
+
+
+def _xlsx_row(worksheet: Any, values: list[Any], write_only_cell: Any, excel_row: int) -> list[Any]:
+    """Normalize one xlsx row, forcing every string to a text cell."""
+    prepared: list[Any] = []
+    for column, raw_value in enumerate(values, 1):
+        value = _xlsx_cell_value(raw_value)
+        if isinstance(value, str):
+            if _XLSX_ILLEGAL_CHARACTERS_RE.search(value):
+                raise ValueError(
+                    f"value at row {excel_row}, column {column} contains characters "
+                    "that cannot be stored in an xlsx worksheet"
+                )
+            cell = write_only_cell(worksheet, value=value)
+            cell.data_type = "s"
+            prepared.append(cell)
+        else:
+            prepared.append(value)
+    return prepared
+
+
+def _write_xlsx_rows(
+    openpyxl_module: Any,
+    output_path: Path,
+    sheet_name: str,
+    rows: Any,
+    total_rows: int | None,
+    on_progress: ExportProgress | None,
+) -> Result:
+    """Write rows to an xlsx file in openpyxl write-only (streaming) mode."""
+    from openpyxl.cell import WriteOnlyCell
+
+    workbook = openpyxl_module.Workbook(write_only=True)
+    worksheet: Any = None
+    try:
+        worksheet = workbook.create_sheet(title=sheet_name)
+        row_iterator = iter(rows)
+        first_row = next(row_iterator, None)
+        written_rows = 0
+        if first_row is not None:
+            header = list(first_row.keys())
+            worksheet.append(_xlsx_row(worksheet, header, WriteOnlyCell, 1))
+
+            def append_data_row(row: Any) -> None:
+                nonlocal written_rows
+                if written_rows >= _XLSX_MAX_ROWS - 1:
+                    raise _XlsxRowLimitError
+                if isinstance(row, dict):
+                    values = [row.get(column) for column in header]
+                else:
+                    values = list(row)
+                worksheet.append(_xlsx_row(worksheet, values, WriteOnlyCell, written_rows + 2))
+                written_rows += 1
+                _report_row_batch(on_progress, written_rows, total_rows)
+
+            append_data_row(first_row)
+            for row in row_iterator:
+                append_data_row(row)
+        workbook.save(output_path)
+        _report_row_stream_end(on_progress, written_rows, total_rows)
+        return _ok(rowcount=written_rows)
+    except _XlsxRowLimitError:
+        if worksheet is not None:
+            _discard_write_only_worksheet(worksheet)
+        return _err(
+            f"xlsx export exceeds the Excel worksheet limit of {_XLSX_MAX_ROWS:,} rows "
+            "(the header row is included)"
+        )
+    except Exception as exc:
+        if worksheet is not None:
+            _discard_write_only_worksheet(worksheet)
+        return operation_error(exc, "xlsx export failed")
+
+
+def _export_xlsx_via_openpyxl(
+    adapter: Any,
+    openpyxl_module: Any,
+    staged: Path,
+    sheet_name: str,
+    table_or_query: str,
+    on_progress: ExportProgress | None,
+) -> Result:
+    """Read rows through the current backend and write them with openpyxl."""
+    result = _fetch_rows(adapter, table_or_query, native_dates=True)
+    if isinstance(result, Err):
+        return result
+    rows = result.data if isinstance(result, Ok) else []
+    total_rows = _reported_row_count(result) if on_progress is not None else None
+    return _write_xlsx_rows(openpyxl_module, staged, sheet_name, rows, total_rows, on_progress)
+
+
 def _finalize_staged_xlsx(
     staged: Path,
     target: Path,
     output_path: str,
-    on_progress: ExportProgress | None,
     affected: Any,
+    on_progress: ExportProgress | None = None,
+    *,
+    report_progress: bool = True,
 ) -> Result:
     """Verify the staged xlsx is non-empty, then atomically replace the target."""
     try:
@@ -136,7 +300,8 @@ def _finalize_staged_xlsx(
     except Exception as exc:
         _cleanup_staging(staged)
         return operation_error(exc, "xlsx export failed")
-    _report_final_export_count(on_progress, affected)
+    if report_progress:
+        _report_final_export_count(on_progress, affected)
     return _ok(rowcount=affected)
 
 
@@ -182,7 +347,7 @@ def export_data(
             return sanitized_result
         sheet_name_sanitized = sanitized_result.data  # type: ignore[assignment]
 
-    # xlsx routing: AccessAdapter uses DoCmd; probe-gated SQL fallback for DAO/ADO
+    # xlsx routing: Access uses DoCmd; every other backend streams rows into openpyxl.
     if format == "xlsx":
         target = Path(output_path)
         staged = _staging_xlsx_path(target)
@@ -196,32 +361,32 @@ def export_data(
             except Exception as exc:
                 _cleanup_staging(staged)
                 return operation_error(exc, "xlsx export failed")
-            return _finalize_staged_xlsx(staged, target, output_path, on_progress, affected)
-        if IisamProviderProbe.is_excel_provider_registered():
-            if sheet_name_sanitized is None:
-                return _err("Sheet name sanitization failed")
-            sql_result = _build_iisam_insert_sql(table_or_query, str(staged), sheet_name_sanitized)
-            if isinstance(sql_result, Err):
-                return sql_result
-            sql = sql_result.data  # type: ignore[union-attr]
-            try:
-                affected = adapter.execute_raw_sql(sql)
-            except Exception as exc:
-                _cleanup_staging(staged)
-                return operation_error(exc, "xlsx export failed")
-            return _finalize_staged_xlsx(staged, target, output_path, on_progress, affected)
-        msg = (
-            "xlsx export on this backend requires either the 'access' "
-            "backend or the ACE Excel IISAM provider. Install Microsoft "
-            "Access Database Engine 2016 Redistributable, or reconnect "
-            "with the 'access' backend."
+            return _finalize_staged_xlsx(
+                staged, target, output_path, affected, on_progress, report_progress=True
+            )
+
+        openpyxl_result = _import_openpyxl()
+        if isinstance(openpyxl_result, Err):
+            return openpyxl_result
+        if sheet_name_sanitized is None:
+            return _err("Sheet name sanitization failed")
+        write_result = _export_xlsx_via_openpyxl(
+            adapter,
+            openpyxl_result.data,
+            staged,
+            sheet_name_sanitized,
+            table_or_query,
+            on_progress,
         )
-        return _err(msg)
+        if isinstance(write_result, Err):
+            _cleanup_staging(staged)
+            return write_result
+        return _finalize_staged_xlsx(
+            staged, target, output_path, write_result.rowcount, report_progress=False
+        )
 
     try:
-        # Fetch the data using the adapter directly
-        sql = build_select(table_or_query, None, None, None)
-        result = _query_adapter(adapter, sql)
+        result = _fetch_rows(adapter, table_or_query)
         if isinstance(result, Err):
             return result
 
@@ -244,10 +409,8 @@ def export_data(
                     for row in row_iterator:
                         writer.writerow(row)
                         written_rows += 1
-                        if on_progress is not None and written_rows % _EXPORT_PROGRESS_EVERY_ROWS == 0:
-                            on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
-            if on_progress is not None and written_rows > 0 and written_rows % _EXPORT_PROGRESS_EVERY_ROWS != 0:
-                on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
+                        _report_row_batch(on_progress, written_rows, total_rows)
+            _report_row_stream_end(on_progress, written_rows, total_rows)
             return _ok(rowcount=written_rows)
 
         # JSON remains a single document; its encoder needs the complete payload.
@@ -277,7 +440,19 @@ def _row_count(rows: Any) -> int | None:
         return None
 
 
+def _report_row_batch(on_progress: ExportProgress | None, written_rows: int, total_rows: int | None) -> None:
+    """Report the periodic streaming progress notification for written rows."""
+    if on_progress is not None and written_rows % _EXPORT_PROGRESS_EVERY_ROWS == 0:
+        on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
+
+
+def _report_row_stream_end(on_progress: ExportProgress | None, written_rows: int, total_rows: int | None) -> None:
+    """Report the final streaming notification when the last batch was partial."""
+    if on_progress is not None and written_rows > 0 and written_rows % _EXPORT_PROGRESS_EVERY_ROWS != 0:
+        on_progress(written_rows, total_rows, f"Exported {written_rows} rows")
+
+
 def _report_final_export_count(on_progress: ExportProgress | None, affected: Any) -> None:
-    """Report the single notification an xlsx export can observe (one adapter call)."""
+    """Report the single notification an Access xlsx export can observe (one adapter call)."""
     if on_progress is not None and isinstance(affected, int) and affected > 0:
         on_progress(affected, affected, f"Exported {affected} rows")
