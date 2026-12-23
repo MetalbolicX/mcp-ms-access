@@ -348,7 +348,7 @@ function Invoke-DoctorCheck {
 function Invoke-ToolInstall {
     <#
     .SYNOPSIS
-        Runs 'uv tool install --python 3.11 --force .' from RepoPath.
+        Runs 'uv tool install --python 3.11 --force .[xlsx]' from RepoPath.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([void])]
@@ -366,7 +366,9 @@ function Invoke-ToolInstall {
         'tool', 'install',
         '--python', $PYTHON_VERSION,
         '--force',
-        $RepoPath
+        # The command runs from RepoPath. The xlsx extra (openpyxl) lets every backend
+        # export to Excel.
+        '.[xlsx]'
     )
 
     if ($PSCmdlet.ShouldProcess("uv $($args -join ' ')", 'Executing')) {

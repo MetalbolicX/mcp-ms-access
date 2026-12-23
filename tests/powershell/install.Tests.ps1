@@ -263,6 +263,8 @@ Describe 'install.ps1 helper functions' {
             $script:toolInstallArgs | Should Not Match '--profile'
             $script:toolInstallArgs | Should Match '--python'
             $script:toolInstallArgs | Should Match '--force'
+            # Excel export on the default backend needs the optional xlsx extra.
+            $script:toolInstallArgs | Should Match ([regex]::Escape('.[xlsx]'))
         }
         finally {
             Remove-Item -Recurse -Force $testDir -ErrorAction SilentlyContinue
