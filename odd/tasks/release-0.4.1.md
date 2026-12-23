@@ -1,0 +1,30 @@
+# ODD Feature: Release 0.4.1
+
+Bug-fix release with everything merged since `v0.4.0`.
+Branch `release/0.4.1` from main `dcc7f23`.
+
+## Specs
+
+- S1: version `0.4.1` in `pyproject.toml` and `uv.lock`; `--version` and `serverInfo.version` follow the
+  package metadata.
+- S2: `CHANGELOG.md` has a `0.4.1` section for users; the user approves it before the tag. `0.4.0` gets its
+  release date.
+- S3: `docs/release/0.4.1-report.md` with the G1-G13 gates of `docs/release/0.4.0-report.md`, plus G14: every
+  export (csv, json, xlsx, SQL) on every backend, always to a new file. Nothing is GREEN without observed
+  output. The documentation suites run with their flags on.
+- S4: the gates use an isolated tool install (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`); the user's global tool
+  stays at 0.4.0 until the user agrees to replace it.
+- S5: tag `v0.4.1` (annotated) and push only after the gates are green and the user approves the changelog.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| --- | --- | --- | --- |
+| T1 | S1, S2 | parent inline | |
+| T2 | S3, S4 | worker (gates), parent checks | |
+| T3 | S5 | parent, after user approval | |
+
+## Log
+
+- L1 User: "merge and push and help to release v0.4.1". Merged and pushed `dcc7f23`.
+- Risk: item 5 (release).

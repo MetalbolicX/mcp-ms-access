@@ -4,7 +4,52 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
-## [0.4.0] - unreleased
+## [0.4.1] - unreleased
+
+A bug-fix release. Exports, migrations and form event procedures had failures that
+0.4.0 reported as success or hid. Updating is recommended for everyone who uses them.
+
+### Fixed
+
+- **Exports to a new file.** `export_data` (CSV, JSON and Excel) and `generate_sql`
+  refused every output file that did not exist yet with `Output path not allowed`.
+  They now create it, still only inside the allowed folders.
+- **Excel export.** It never worked: with Access it reported success and wrote
+  nothing, and the other backends had no working route. It now works on `auto`,
+  `dao`, `odbc` and `com`. On every backend except `com` it uses the optional
+  `openpyxl` package (see Changed). Numbers, prices and dates keep their types,
+  and text that starts with `=` stays text.
+- **Failed exports.** Exporting a table or query that fails, such as a missing table,
+  returns an error in every format instead of an empty file. A failed Excel export
+  leaves an existing file as it was.
+- **`generate_sql` on the `odbc` backend** failed with an internal error. It now writes
+  tables, columns, types and primary keys. Foreign keys are left out when the driver
+  does not expose them.
+- **Migration.** `upload_schema` to SQLite or PostgreSQL failed for every table when
+  the schema was read through ODBC (duplicate `PrimaryKey` index), and `transfer_data`
+  failed on the default Windows backend.
+- **Form event procedures.** `set_control_event_procedure` failed to save the code of a
+  form control's new event procedure.
+- **Documentation errors.** `documentation_inspect` again says why it refused a path,
+  an unknown table or query name, or a wrong database password, instead of showing only
+  an error class name.
+
+### Changed
+
+- The Windows installer (`scripts/install.ps1`) now includes `openpyxl`. If you install
+  the package by hand and want Excel export, install the `xlsx` extra:
+  `pip install "ms-access-mcp[xlsx]"`.
+- A successful Excel export replaces the whole target workbook, including any other
+  sheets in it, as CSV and JSON exports already did with their files.
+- `upload_schema` and `transfer_data` report the real error for each failed table.
+- `ms-access-mcp --version` reads the version from the installed package.
+
+### Security
+
+- Migration error messages mask user, server, host and database names, and database
+  URLs, in addition to removing passwords.
+
+## [0.4.0] - 2026-12-19
 
 This release upgrades the MCP SDK and adds the protocol features it enables, plus
 safety hardening for read-only sessions and Trusted Locations.
