@@ -17,12 +17,27 @@ Branch `fix/xlsx-export` from main `ee16dbb`.
   reason is recorded.
 - S4: unit tests pin S2 and S3 without Access; live tests run against copies of the Northwind fixture
   `tests/fixtures/test_db.accdb`, whose SHA-256 (`8e1cdd683fb9cc50...`) must not change.
+- S5: `export_data` (all formats) and `generate_sql` accept an output file that does not exist yet inside
+  an allowed folder; a path outside, through `..`, or in a missing folder stays refused with today's
+  `Output path not allowed: <path>` and writes nothing.
+- S6 (user: "Write the file with openpyxl (recommended)"): on every backend except `com`, xlsx export reads
+  the rows through the current backend and writes the workbook with openpyxl, without opening Access. The
+  sheet name, header row, row count and typed values (numbers, dates, booleans, empty cells) are right.
+  Text that starts with `=` stays text and is never written as a formula. Without openpyxl the call
+  returns a clear error that says how to install the optional `xlsx` extra and writes nothing. S2 and the
+  staging rule apply. This replaces the SQL fallback, which never worked; it and the driver probe (S3) are
+  removed if nothing else uses them.
+- S7 (user: "Yes, fix it here (recommended)"): `generate_sql` works on the `odbc` backend (today:
+  `asdict() should be called on dataclass instances`); `dao` output does not change.
 
 ## Tasks
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S4 | worker, live diagnosis then test-first; native review if due | |
+| T1 | S1-S4 | worker, live diagnosis then test-first; native review if due | `2c6b156` |
+| T2 | S5 | parent inline, test-first; native review (Risk: item 2, folder guard) | |
+| T3 | S6 | worker, test-first; native review if due | |
+| T4 | S7 | worker, test-first, separate commit | |
 
 ## Log
 
@@ -43,3 +58,16 @@ Branch `fix/xlsx-export` from main `ee16dbb`.
   fails (`External table is not in the expected format.`). Fixture hash unchanged, no Access left running.
 - L4 Parent decision: `tests/unit/test_backends_access.py` (pins type 14) and `tests/unit/test_database.py`
   (expects Ok with a 0-byte file) are added to T1's surfaces, because they pin the bug being fixed.
+- L5 T1 `2c6b156`: type 10, sheet name passed, errors propagate, staged file checked then moved into place;
+  a successful export replaces an existing workbook with all its sheets, like CSV/JSON. Parent: unit 3078
+  passed / 3 skipped, live 3 passed / 1 placeholder skip, fixture hash unchanged.
+- L6 Parent finding: `export_data` and `generate_sql` refused every new output file, in all formats
+  (`application/database.py:1065,1397` used the folder check in must-exist mode; tests created the file
+  first). Proved with a CSV export of a Northwind copy over ODBC. RED 4 new-file cases, GREEN.
+- L7 Parent live check per backend: `com` xlsx to a new file OK (5 rows, sheet `Data`); `auto`/`dao` fail
+  with DAO error 3251 `Operation is not supported for this type of object.` (also with direct
+  `SELECT ... INTO [Excel 12.0 Xml;...]`, which leaves a junk file); `odbc` has no `execute_raw_sql`.
+  `generate_sql` fails on `odbc`, works on `dao`. T1's live tests only covered Access, and S3 made the
+  probe say yes, so the default backend moved from a clear "requires the access backend" error to 3251.
+- L8 User decisions: default-backend xlsx "Write the file with openpyxl (recommended)" -> S6;
+  `generate_sql` on odbc "Yes, fix it here (recommended)" -> S7.
