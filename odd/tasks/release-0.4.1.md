@@ -20,11 +20,16 @@ Branch `release/0.4.1` from main `dcc7f23`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S2 | parent inline | |
-| T2 | S3, S4 | worker (gates), parent checks | |
+| T1 | S1, S2 | parent inline | `bb34c2f` |
+| T2 | S3, S4 | worker (gates), parent checks | report commit; fixes `a29e72f`, `c512b94` |
 | T3 | S5 | parent, after user approval | |
 
 ## Log
 
 - L1 User: "merge and push and help to release v0.4.1". Merged and pushed `dcc7f23`.
 - Risk: item 5 (release).
+- L2 Gates (worker, isolated install, global tool stayed 0.4.0): 13 of 14 green; G5 one failure in
+  `test_migration_sqlite.py`, a stale fake after `77c929f` (`a29e72f`, 9/9). GitHub CI failed on pushed
+  `dcc7f23`: openpyxl missing from the `dev` extra (`c512b94`; clean-environment CI steps green). The parent
+  had not run that integration file after `77c929f`, nor a clean environment before pushing. From now on:
+  tag only after GitHub CI is green on `main`.
