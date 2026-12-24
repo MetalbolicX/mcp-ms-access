@@ -1072,28 +1072,41 @@ class TestLinkedTables:
         assert (tdef.SourceTableName, tdef.Connect, tdef.Attributes) == ("src2", "ODBC;DATABASE=db2", 0x1)
         assert sorted(dispatcher.db.table_defs.names) == ["MSysObjects", "lnk_access", "lnk_odbc", "local"]
 
-    @pytest.mark.parametrize("fails", ["append", "rename"])
+    @pytest.mark.parametrize("fails", ["append", "rename", "attributes", "delete old"])
     def test_a_failed_recreate_leaves_the_old_link(self, adapter: DaoAdapter, dispatcher: FakeDispatcher, fails):
         self._link_fixtures(dispatcher)
         tables = dispatcher.db.table_defs
         before, old = sorted(tables.names), tables("lnk_odbc")
 
-        class Unnamable(FakeTableDef):
+        old.Attributes |= 0x1
+        delete = tables.Delete
+
+        def delete_unless_old(name):
+            if "_old_" in name:
+                raise FakeComError("delete denied")
+            delete(name)
+
+        if fails == "delete old":
+            tables.Delete = delete_unless_old
+
+        class Stubborn(FakeTableDef):
             def __setattr__(self, key, value):
-                if key == "Name" and "Name" in self.__dict__:
-                    raise FakeComError("rename denied")
+                denied = {"rename": "Name", "attributes": "Attributes"}.get(fails)
+                if key == denied and key in self.__dict__:
+                    raise FakeComError(f"{key} denied")
                 super().__setattr__(key, value)
 
         def create(name, attributes=0, source_table="", connect=""):
             if fails == "append":
                 raise FakeComError("ODBC--connection failed")
-            return Unnamable(name, attributes, connect, source_table)
+            return Stubborn(name, attributes, connect, source_table)
 
         dispatcher.db.CreateTableDef = create
         result = adapter.recreate_linked_table("lnk_odbc", "src2", "ODBC;DATABASE=db2")
 
         assert result["success"] is False
         assert tables("lnk_odbc") is old
+        assert old.Attributes == 0x20000001
         assert sorted(tables.names) == before
 
 

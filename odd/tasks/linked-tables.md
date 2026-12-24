@@ -21,4 +21,8 @@ Branch `fix/linked-tables` from main `8ff8f49`. Goes into 0.4.2.
 - L3 Measured: without `dbAttachSavePWD` the engine itself leaves UID and PWD out of the file. pyodbc pooling made
   linking fail 6 of 6 times. PostgreSQL: 60 links, no crash. SQLite ODBC driver 0.99991 reads uninitialized memory
   for options left out: garbage in the saved link and some crashes; with every option given, 8 of 8 clean.
+- L4 review-3d89da16fdc4c3ca approved `56a13c9` + `08b1269`; independent verify: S1-S7 met. Both noted that a failure
+  while deleting the old link or restoring its attributes left a duplicate: now every step rolls back.
+  Not changed: pooling off is process-wide by design; links made by other tools can show `UID=` in the list.
+  Older defect found: `maintenance_compact_repair` fails, `AccessAdapter` has no `compact_repair`.
 - Risk: items 1 (deletes tables), 2 (credentials) and 3 (shared password cleanup, process-wide pooling).

@@ -103,6 +103,7 @@ _DAO_ATTACHED_TABLE = 0x40000000
 _LINK = _DAO_ATTACHED_ODBC_TABLE | _DAO_ATTACHED_TABLE
 _DAO_ATTACH_SAVE_PASSWORD = 0x20000
 _DAO_HIDDEN_OBJECT = 0x1
+_DAO_ATTACH_EXCLUSIVE = 0x10000
 
 
 def _require_link(db: Any, name: str) -> Any:
@@ -115,25 +116,31 @@ def _require_link(db: Any, name: str) -> Any:
 
 
 def _replace_link(db: Any, name: str, source_table: str, connect_string: str) -> None:
-    """Replace link ``name``, which stays in place until the new link has been made."""
-    hidden = db.TableDefs(name).Attributes & _DAO_HIDDEN_OBJECT
+    """Replace link ``name``; if any step fails, the original link is back in place."""
+    kept = db.TableDefs(name).Attributes & (_DAO_HIDDEN_OBJECT | _DAO_ATTACH_EXCLUSIVE)
     suffix = uuid4().hex[:8]
     new_name, old_name = f"{name[:50]}_new_{suffix}", f"{name[:50]}_old_{suffix}"
-    db.TableDefs.Append(db.CreateTableDef(new_name, 0, source_table, connect_string))
+    new = db.CreateTableDef(new_name, 0, source_table, connect_string)
+    db.TableDefs.Append(new)
     try:
-        db.TableDefs(name).Name = old_name
+        old = db.TableDefs(name)
+        old.Name = old_name
         try:
-            db.TableDefs(new_name).Name = name
+            new = db.TableDefs(new_name)
+            new.Name = name
+            try:
+                if kept:
+                    new.Attributes = kept
+                db.TableDefs.Delete(old_name)
+            except Exception:
+                new.Name = new_name
+                raise
         except Exception:
-            db.TableDefs(old_name).Name = name
+            old.Name = name
             raise
     except Exception:
         db.TableDefs.Delete(new_name)
         raise
-    db.TableDefs.Delete(old_name)
-    if hidden:
-        # Last, because renaming can drop it.
-        db.TableDefs(name).Attributes = _DAO_HIDDEN_OBJECT
 
 
 class DaoAdapter:
@@ -944,13 +951,13 @@ class DaoAdapter:
                 # The flag cannot be cleared on an existing link, so replace it.
                 _replace_link(db, name, tdef.SourceTableName, connect_string or tdef.Connect)
                 return
-            hidden = tdef.Attributes & _DAO_HIDDEN_OBJECT
+            kept = tdef.Attributes & (_DAO_HIDDEN_OBJECT | _DAO_ATTACH_EXCLUSIVE)
             if connect_string is not None:
                 tdef.Connect = connect_string
             tdef.RefreshLink()
-            if hidden:
-                # Refreshing drops it.
-                db.TableDefs(name).Attributes = _DAO_HIDDEN_OBJECT
+            if kept:
+                # Refreshing drops them.
+                db.TableDefs(name).Attributes = kept
 
         return self._change_link(_do, connect_string)
 
