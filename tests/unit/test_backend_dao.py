@@ -140,8 +140,10 @@ class FakeTableDef:
 
 
 class FakeTableDefs:
+    """Keyed by the current name, like DAO, so renaming a TableDef is visible."""
+
     def __init__(self, tdefs: list[FakeTableDef] | None = None) -> None:
-        self._tdefs: dict[str, FakeTableDef] = {t.Name: t for t in (tdefs or [])}
+        self._tdefs: list[FakeTableDef] = list(tdefs or [])
         self.appended: list[FakeTableDef] = []
         self.deleted: list[str] = []
 
@@ -149,18 +151,25 @@ class FakeTableDefs:
     def Count(self) -> int:
         return len(self._tdefs)
 
+    @property
+    def names(self) -> list[str]:
+        return [t.Name for t in self._tdefs]
+
     def __call__(self, key: int | str) -> FakeTableDef:
         if isinstance(key, int):
-            return list(self._tdefs.values())[key]
-        return self._tdefs[key]
+            return self._tdefs[key]
+        for tdef in self._tdefs:
+            if tdef.Name == key:
+                return tdef
+        raise FakeComError(f"Item not found: {key}")
 
     def Append(self, tdef: FakeTableDef) -> None:
         self.appended.append(tdef)
-        self._tdefs[tdef.Name] = tdef
+        self._tdefs.append(tdef)
 
     def Delete(self, name: str) -> None:
         self.deleted.append(name)
-        self._tdefs.pop(name, None)
+        self._tdefs = [t for t in self._tdefs if t.Name != name]
 
 
 class FakeQueryDef:
@@ -245,8 +254,10 @@ class FakeDb:
     def TableDefs(self) -> FakeTableDefs:
         return self.table_defs
 
-    def CreateTableDef(self, name: str) -> FakeTableDef:
-        return FakeTableDef(name)
+    def CreateTableDef(
+        self, name: str, attributes: int = 0, source_table: str = "", connect: str = ""
+    ) -> FakeTableDef:
+        return FakeTableDef(name, attributes, connect, source_table)
 
 
 class FakeDispatcher:
@@ -824,9 +835,7 @@ class TestAlterTable:
             "ALTER TABLE [tbl] DROP COLUMN [c2]",
             "ALTER TABLE [tbl] ALTER COLUMN [c3] INTEGER NOT NULL",
         ]
-        # The fake collection keeps the original key; DAO renames the object
-        # in place, so the same TableDef is reachable under its old key.
-        renamed_table = dispatcher.db.table_defs("tbl")
+        renamed_table = dispatcher.db.table_defs("tbl2")
         assert renamed_table.Name == "tbl2"
         assert renamed_table.Fields("old").Name == "new"
 
@@ -945,16 +954,17 @@ class TestLinkedTables:
         dispatcher.db.table_defs = FakeTableDefs(
             [
                 FakeTableDef("local", attributes=0),
+                FakeTableDef("MSysObjects", attributes=0x80000000),
                 FakeTableDef(
                     "lnk_odbc",
-                    attributes=0x80000000,
+                    attributes=0x20000000,
                     connect="ODBC;DATABASE=db;UID=u;PWD=secret",
                     source_table="src_odbc",
                 ),
                 FakeTableDef(
                     "lnk_access",
-                    attributes=0x80000000,
-                    connect=r"Access;DATABASE=C:\db\be.accdb",
+                    attributes=0x40000000,
+                    connect=r";DATABASE=C:\db\be.accdb",
                     source_table="src_access",
                 ),
             ]
@@ -988,15 +998,27 @@ class TestLinkedTables:
         with pytest.raises(DaoOperationError, match="TableDefs unavailable"):
             adapter.get_linked_tables()
 
-    def test_create_linked_table_strips_password(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
-        result = adapter.create_linked_table("lnk", "src", "ODBC;DATABASE=db;UID=u;PWD=secret")
+    def test_create_linked_table_never_asks_to_save_the_password(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
+        connect = "ODBC;DATABASE=db;UID=u;PWD=secret"
 
-        assert result == {"success": True}
+        assert adapter.create_linked_table("lnk", "src", connect) == {"success": True}
+
+        # The engine leaves the login out of the file unless dbAttachSavePWD (0x20000) is set.
         tdef = dispatcher.db.table_defs.appended[0]
-        assert tdef.Name == "lnk"
-        assert tdef.Attributes == 0x80000000
-        assert "PWD=secret" not in (tdef.Connect or "")
-        assert tdef.Connect == "ODBC;DATABASE=db;UID=u"
+        assert (tdef.Name, tdef.SourceTableName, tdef.Connect, tdef.Attributes) == ("lnk", "src", connect, 0)
+
+    def test_a_local_or_system_table_is_refused_and_kept(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
+        self._link_fixtures(dispatcher)
+        before = dispatcher.db.table_defs.names
+
+        for name in ("local", "MSysObjects"):
+            refused = {"success": False, "error": f"'{name}' is a local table, not a link. Nothing was changed."}
+            assert adapter.unlink_table(name) == refused
+            assert adapter.refresh_linked_table(name, "ODBC;DSN=x") == refused
+            assert adapter.recreate_linked_table(name, "src", "ODBC;DSN=x") == refused
+
+        assert dispatcher.db.table_defs.names == before
+        assert dispatcher.db.table_defs.deleted == []
 
     def test_unlink_table_happy_path(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
         self._link_fixtures(dispatcher)
@@ -1011,7 +1033,7 @@ class TestLinkedTables:
             def Delete(self, name: str) -> None:
                 raise FakeComError("delete denied")
 
-        dispatcher.db.table_defs = BoomingTableDefs([])
+        dispatcher.db.table_defs = BoomingTableDefs([FakeTableDef("lnk", 0x20000000)])
 
         result = adapter.unlink_table("lnk")
 
@@ -1026,8 +1048,7 @@ class TestLinkedTables:
         assert result == {"success": True}
         tdef = dispatcher.db.table_defs("lnk_odbc")
         assert tdef.refreshed is True
-        assert "PWD=" not in (tdef.Connect or "")
-        assert "UID=u2" in (tdef.Connect or "")
+        assert "UID=u2" in tdef.Connect
 
     def test_refresh_linked_table_com_failure(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
         class BoomingTableDefs(FakeTableDefs):
@@ -1041,18 +1062,39 @@ class TestLinkedTables:
         assert result["success"] is False
         assert result["error"] == "no such table"
 
-    def test_recreate_linked_table_preserves_attributes(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
+    def test_recreate_replaces_the_link_and_keeps_it_hidden(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
         self._link_fixtures(dispatcher)
+        dispatcher.db.table_defs("lnk_odbc").Attributes |= 0x1
 
-        result = adapter.recreate_linked_table(
-            "lnk_odbc", "src_odbc", "ODBC;DATABASE=db;UID=u3;PWD=third"
-        )
+        assert adapter.recreate_linked_table("lnk_odbc", "src2", "ODBC;DATABASE=db2") == {"success": True}
 
-        assert result == {"success": True}
-        assert dispatcher.db.table_defs.deleted == ["lnk_odbc"]
-        new_tdef = dispatcher.db.table_defs.appended[0]
-        assert new_tdef.Attributes == 0x80000000
-        assert "PWD=third" not in (new_tdef.Connect or "")
+        tdef = dispatcher.db.table_defs("lnk_odbc")
+        assert (tdef.SourceTableName, tdef.Connect, tdef.Attributes) == ("src2", "ODBC;DATABASE=db2", 0x1)
+        assert sorted(dispatcher.db.table_defs.names) == ["MSysObjects", "lnk_access", "lnk_odbc", "local"]
+
+    @pytest.mark.parametrize("fails", ["append", "rename"])
+    def test_a_failed_recreate_leaves_the_old_link(self, adapter: DaoAdapter, dispatcher: FakeDispatcher, fails):
+        self._link_fixtures(dispatcher)
+        tables = dispatcher.db.table_defs
+        before, old = sorted(tables.names), tables("lnk_odbc")
+
+        class Unnamable(FakeTableDef):
+            def __setattr__(self, key, value):
+                if key == "Name" and "Name" in self.__dict__:
+                    raise FakeComError("rename denied")
+                super().__setattr__(key, value)
+
+        def create(name, attributes=0, source_table="", connect=""):
+            if fails == "append":
+                raise FakeComError("ODBC--connection failed")
+            return Unnamable(name, attributes, connect, source_table)
+
+        dispatcher.db.CreateTableDef = create
+        result = adapter.recreate_linked_table("lnk_odbc", "src2", "ODBC;DATABASE=db2")
+
+        assert result["success"] is False
+        assert tables("lnk_odbc") is old
+        assert sorted(tables.names) == before
 
 
 # ---------------------------------------------------------------------------

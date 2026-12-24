@@ -8,6 +8,14 @@ that follow the release tags.
 
 ### Fixed
 
+- **`unlink_table`, `upsert_linked_table` and `refresh_linked_table` only touch links.**
+  `unlink_table` and `upsert_linked_table` deleted a normal table, with its data, when
+  given its name. They now refuse and change nothing.
+- `upsert_linked_table` keeps the old link until the new one works.
+- `create_linked_table` failed with "Invalid argument" for every link, and
+  `get_linked_tables` listed Access system tables instead of links. Both now work.
+- Links work after the ODBC backend or migration was used in the same server session.
+- Refreshing a hidden link keeps it hidden.
 - `create_access_database` and `convert_legacy_database` refused every new file with a
   "path not allowed" error. They now create it, still only inside the allowed folders,
   and never replace an existing file.
@@ -25,6 +33,10 @@ that follow the release tags.
 
 ### Security
 
+- The linked-table tools leave no user name or password in the database file. Refreshing
+  or replacing a link that was saved with its password removes it.
+- Error messages remove a password in braces completely. One that contained `;` was
+  removed only up to the `;`.
 - Paths that point to a hidden data stream inside a file (`file.accdb:name`) are refused
   everywhere. Exports could write into one.
 

@@ -11,6 +11,9 @@ from . import dialect as _dialect
 
 __all__ = ["SqlServerConnector", "TYPE_MAP", "quote_identifier", "render_table_ddl"]
 
+# Pooling applies to the whole process and makes Access's own ODBC links fail in it.
+pyodbc.pooling = False
+
 # Access source_type -> SQL Server type
 TYPE_MAP: dict[str, str] = {
     "Boolean": "BIT",

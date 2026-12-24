@@ -252,7 +252,7 @@ class TestDaoAdapterLinkedTableReadStrip:
 
         # Build a minimal fake DAO database with a linked table bearing a password
         fake_tdef = MagicMock()
-        fake_tdef.Attributes = 0x80000000  # dbLinkAttachedTable
+        fake_tdef.Attributes = 0x20000000  # dbAttachedODBC
         fake_tdef.Name = "RemoteOrders"
         fake_tdef.SourceTableName = "Orders"
         # Configure Connect as a string so _strip_password works

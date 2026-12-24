@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import TracebackType
 from typing import Any
+from uuid import uuid4
 
 from ..errors import DaoOperationError
 from ..models import DatabaseStatistics, GenerateSqlResult, ObjectMetadata, QueryResult, RelationshipResult, WriteResult
@@ -94,6 +95,45 @@ class DaoSession:
 # ============================================================================= #
 # DaoOperationError + DaoAdapter
 # ============================================================================= #
+
+
+#: DAO TableDef attributes. A link has one of the first two; system tables have neither.
+_DAO_ATTACHED_ODBC_TABLE = 0x20000000
+_DAO_ATTACHED_TABLE = 0x40000000
+_LINK = _DAO_ATTACHED_ODBC_TABLE | _DAO_ATTACHED_TABLE
+_DAO_ATTACH_SAVE_PASSWORD = 0x20000
+_DAO_HIDDEN_OBJECT = 0x1
+
+
+def _require_link(db: Any, name: str) -> Any:
+    """Return the TableDef of link ``name``; refuse a table that holds its own data."""
+    tdef = db.TableDefs(name)
+    if not tdef.Attributes & _LINK:
+        msg = f"'{name}' is a local table, not a link. Nothing was changed."
+        raise ValueError(msg)
+    return tdef
+
+
+def _replace_link(db: Any, name: str, source_table: str, connect_string: str) -> None:
+    """Replace link ``name``, which stays in place until the new link has been made."""
+    hidden = db.TableDefs(name).Attributes & _DAO_HIDDEN_OBJECT
+    suffix = uuid4().hex[:8]
+    new_name, old_name = f"{name[:50]}_new_{suffix}", f"{name[:50]}_old_{suffix}"
+    db.TableDefs.Append(db.CreateTableDef(new_name, 0, source_table, connect_string))
+    try:
+        db.TableDefs(name).Name = old_name
+        try:
+            db.TableDefs(new_name).Name = name
+        except Exception:
+            db.TableDefs(old_name).Name = name
+            raise
+    except Exception:
+        db.TableDefs.Delete(new_name)
+        raise
+    db.TableDefs.Delete(old_name)
+    if hidden:
+        # Last, because renaming can drop it.
+        db.TableDefs(name).Attributes = _DAO_HIDDEN_OBJECT
 
 
 class DaoAdapter:
@@ -784,6 +824,7 @@ class DaoAdapter:
         results: list[dict] = []
 
         def _do() -> dict:
+            nonlocal table_name
             for op in operations:
                 action = op.get("action")
                 params = op.get("params", {})
@@ -822,6 +863,7 @@ class DaoAdapter:
                         new_name = params["new_name"]
                         tdef = self._dispatcher.current_db.TableDefs(table_name)
                         tdef.Name = new_name
+                        table_name = new_name  # the operations after this one follow the table
                         result = {"success": True}
                     elif action == "rename_column":
                         old_name = params["name"]
@@ -856,16 +898,14 @@ class DaoAdapter:
                 db = self._dispatcher.current_db
                 for i in range(db.TableDefs.Count):
                     tdef = db.TableDefs(i)
-                    if tdef.Attributes & 0x80000000:
+                    if tdef.Attributes & _LINK:
                         connect_str = _strip_password(tdef.Connect or "")
-                        if connect_str.startswith("ODBC"):
+                        if tdef.Attributes & _DAO_ATTACHED_ODBC_TABLE:
                             table_type = "ODBC"
-                        elif connect_str.startswith("Access"):
-                            table_type = "Access"
                         elif connect_str.startswith("Excel"):
                             table_type = "Excel"
                         else:
-                            table_type = "ODBC"
+                            table_type = "Access"
                         linked_tables.append(
                             {
                                 "name": tdef.Name,
@@ -884,91 +924,70 @@ class DaoAdapter:
     def create_linked_table(
         self, name: str, source_table: str, connect_string: str
     ) -> dict:
-        """Create a new linked (attached) table and strip the password."""
-        if not self._dispatcher.is_connected():
-            return {"success": False, "error": "Not connected"}
+        """Create a new linked (attached) table.
 
-        def _do() -> dict:
-            try:
-                db = self._dispatcher.current_db
-                tdef = db.CreateTableDef(name)
-                tdef.SourceTableName = source_table
-                tdef.Connect = connect_string
-                tdef.Attributes = 0x80000000  # dbLinkAttachedTable
-                db.TableDefs.Append(tdef)
-                tdef.Connect = _strip_password(connect_string)
-                return {"success": True}
-            except Exception as e:
-                err = str(e)
-                if connect_string in err:
-                    err = err.replace(connect_string, "[sanitized]")
-                err = _strip_password(err)
-                return {"success": False, "error": err}
+        Without ``dbAttachSavePWD`` the engine saves the link without the user name and
+        password; it uses them only to reach the source. It also refuses a name in use.
+        """
 
-        return self._dispatcher.call(_do)
+        def _do(db: Any) -> None:
+            db.TableDefs.Append(db.CreateTableDef(name, 0, source_table, connect_string))
+
+        return self._change_link(_do, connect_string)
 
     def refresh_linked_table(self, name: str, connect_string: str | None = None) -> dict:
-        """Re-authenticate a linked table and strip the new password."""
+        """Re-authenticate a linked table; the login is not saved in the file."""
+
+        def _do(db: Any) -> None:
+            tdef = _require_link(db, name)
+            if tdef.Attributes & _DAO_ATTACH_SAVE_PASSWORD:
+                # The flag cannot be cleared on an existing link, so replace it.
+                _replace_link(db, name, tdef.SourceTableName, connect_string or tdef.Connect)
+                return
+            hidden = tdef.Attributes & _DAO_HIDDEN_OBJECT
+            if connect_string is not None:
+                tdef.Connect = connect_string
+            tdef.RefreshLink()
+            if hidden:
+                # Refreshing drops it.
+                db.TableDefs(name).Attributes = _DAO_HIDDEN_OBJECT
+
+        return self._change_link(_do, connect_string)
+
+    def recreate_linked_table(
+        self, name: str, source_table: str, connect_string: str
+    ) -> dict:
+        """Replace a linked table, keeping it hidden if it was."""
+
+        def _do(db: Any) -> None:
+            _require_link(db, name)
+            _replace_link(db, name, source_table, connect_string)
+
+        return self._change_link(_do, connect_string)
+
+    def unlink_table(self, name: str) -> dict:
+        """Remove a link; a local table is refused, because deleting it loses its data."""
+
+        def _do(db: Any) -> None:
+            _require_link(db, name)
+            db.TableDefs.Delete(name)
+
+        return self._change_link(_do, None)
+
+    def _change_link(self, change: Callable[[Any], None], connect_string: str | None) -> dict:
+        """Run a link change on the dispatcher; the error never carries the connection string."""
         if not self._dispatcher.is_connected():
             return {"success": False, "error": "Not connected"}
 
         def _do() -> dict:
             try:
-                tdef = self._dispatcher.current_db.TableDefs(name)
-                if connect_string is not None:
-                    tdef.Connect = connect_string
-                tdef.RefreshLink()
-                tdef.Connect = _strip_password(tdef.Connect or "")
+                change(self._dispatcher.current_db)
                 return {"success": True}
             except Exception as e:
                 err = str(e)
                 if connect_string and connect_string in err:
                     err = err.replace(connect_string, "[sanitized]")
-                err = _strip_password(err)
-                return {"success": False, "error": err}
-
-        return self._dispatcher.call(_do)
-
-    def recreate_linked_table(
-        self, name: str, source_table: str, connect_string: str
-    ) -> dict:
-        """Recreate a linked table preserving hidden attributes."""
-        if not self._dispatcher.is_connected():
-            return {"success": False, "error": "Not connected"}
-
-        def _do() -> dict:
-            try:
-                db = self._dispatcher.current_db
-                old_tdef = db.TableDefs(name)
-                old_attrs = old_tdef.Attributes
-                db.TableDefs.Delete(name)
-                new_tdef = db.CreateTableDef(name)
-                new_tdef.SourceTableName = source_table
-                new_tdef.Connect = connect_string
-                new_tdef.Attributes = old_attrs
-                db.TableDefs.Append(new_tdef)
-                new_tdef.Connect = _strip_password(connect_string)
-                return {"success": True}
-            except Exception as e:
-                err = str(e)
-                if connect_string in err:
-                    err = err.replace(connect_string, "[sanitized]")
-                err = _strip_password(err)
-                return {"success": False, "error": err}
-
-        return self._dispatcher.call(_do)
-
-    def unlink_table(self, name: str) -> dict:
-        """Unlink (delete) a linked table from the database."""
-        if not self._dispatcher.is_connected():
-            return {"success": False, "error": "Not connected"}
-
-        def _do() -> dict:
-            try:
-                self._dispatcher.current_db.TableDefs.Delete(name)
-                return {"success": True}
-            except Exception as e:
-                return {"success": False, "error": _strip_password(str(e))}
+                return {"success": False, "error": _strip_password(err)}
 
         return self._dispatcher.call(_do)
 

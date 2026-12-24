@@ -187,6 +187,8 @@ def _check_odbc_driver() -> Check:
     try:
         import pyodbc  # type: ignore[import]
 
+        # Pooling applies to the whole process and makes Access's own ODBC links fail in it.
+        pyodbc.pooling = False
         drivers = pyodbc.drivers()
         access_drivers = [d for d in drivers if "microsoft access driver" in d.lower()]
         has_access_driver = len(access_drivers) > 0

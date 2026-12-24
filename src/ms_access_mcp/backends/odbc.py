@@ -28,6 +28,9 @@ from .crud_sql import build_delete, build_insert, build_update
 from .odbc_schema_reader import OdbcSchemaReader
 from .sql_generator import JetSqlGenerator
 
+# Pooling applies to the whole process and makes Access's own ODBC links fail in it.
+pyodbc.pooling = False
+
 logger = logging.getLogger(__name__)
 
 #: ODBC SQL type names from SQLColumns → the DAO type names JetSqlGenerator maps.
