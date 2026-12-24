@@ -5,15 +5,18 @@ Both checked the output path in its must-exist mode, so they refused every new f
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from ms_access_mcp.application import db_admin
+from ms_access_mcp.application.database import DatabaseUseCases
 from ms_access_mcp.backends import jet3_bridge
-from ms_access_mcp.errors import ok
+from ms_access_mcp.errors import Err, ok
 from ms_access_mcp.mcp_tools.ddl import create_access_database
 from ms_access_mcp.mcp_tools.maintenance import convert_legacy_database
+from ms_access_mcp.safety import is_path_allowed
 
 
 @pytest.fixture
@@ -89,13 +92,32 @@ def test_convert_never_replaces_a_file(folders, written):
     assert (written, existing.read_bytes()) == ([], b"keep me")
 
 
-@pytest.mark.parametrize("place", ["outside", "traversal", "missing folder"])
+@pytest.mark.skipif(os.name != "nt", reason="alternate data streams are an NTFS feature")
+@pytest.mark.parametrize("name", ["old.mdb:hidden", "new.mdb:hidden", "old.mdb:hidden:$DATA"])
+def test_a_data_stream_inside_a_file_is_never_a_path(folders, written, name):
+    source, target = folders[0] / "old.mdb", str(folders[0]) + os.sep + name
+
+    created = _payload(create_access_database(target, confirm=True))
+    converted = _payload(convert_legacy_database(str(source), {"dst": target}, confirm=True))
+    exported = DatabaseUseCases(allowed_dirs=[folders[0]]).export_data("T", target, "csv")
+
+    assert created["error"] == f"Output path not allowed: {target}"
+    assert converted["error"] == f"Destination path not allowed: {target}"
+    assert exported == Err(message=f"Output path not allowed: {target}")
+    assert not is_path_allowed(target, [folders[0]])
+    assert written == []
+    assert [p.name for p in folders[0].iterdir()] == ["old.mdb"]
+
+
+@pytest.mark.parametrize("place", ["outside", "traversal", "missing folder", "similar name"])
 def test_both_refuse_a_new_file_elsewhere(folders, written, place):
     allowed, outside = folders
+    allowed.with_name("allowed2").mkdir()
     target = {
         "outside": outside / "new.mdb",
         "traversal": allowed / ".." / "outside" / "new.mdb",
         "missing folder": allowed / "nope" / "new.mdb",
+        "similar name": allowed.with_name("allowed2") / "new.mdb",
     }[place]
 
     created = _payload(create_access_database(str(target), confirm=True))

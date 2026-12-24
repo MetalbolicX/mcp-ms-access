@@ -23,6 +23,11 @@ that follow the release tags.
 - Excel exports remove the hidden temporary files that an earlier, interrupted export
   left in the same folder, once they are an hour old.
 
+### Security
+
+- Paths that point to a hidden data stream inside a file (`file.accdb:name`) are refused
+  everywhere. Exports could write into one.
+
 ## [0.4.1] - 2026-12-23
 
 A bug-fix release. Exports, migrations and form event procedures had failures that

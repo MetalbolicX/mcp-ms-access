@@ -368,7 +368,7 @@ _TOOLS: ToolRegistry = {
     "convert_legacy_database": (
         convert_legacy_database,
         "Convert an Access 95/97 (Jet 3) .mdb to Jet 4 format via 32-bit JRO bridge.",
-        # No destination-exists guard; JRO behavior on an existing dst is unverified (worst case).
+        # Never replaces a file (checked here, and JRO refuses too); the label stays conservative.
         OVERWRITE,
     ),
 }

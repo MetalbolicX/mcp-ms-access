@@ -34,6 +34,11 @@ def is_path_allowed(
     if str(p).startswith("\\\\") or str(p).startswith("//"):
         return False
 
+    # On NTFS "file:stream" is hidden data inside a file, so writing to it would touch an
+    # existing file while the path itself looks new. Only the drive may contain a colon.
+    if os.name == "nt" and any(":" in part for part in p.parts[1:]):
+        return False
+
     # When must_exist=True (default), require the path to exist.
     # When must_exist=False, require the resolved parent directory to exist
     # and be allowed (allows writing new files inside allowed directories).
