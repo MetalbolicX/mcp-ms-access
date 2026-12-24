@@ -105,7 +105,7 @@ def create_access_database(
         return _err(ack)
     if not policy.allow_write():
         return _err("Write operations are disabled (readonly mode)")
-    if not is_path_allowed(path, allowed_dirs):
+    if not is_path_allowed(path, allowed_dirs, must_exist=False):
         return _err(f"Output path not allowed: {path}")
     if Path(path).exists():
         return _err(f"Database already exists: {path}")

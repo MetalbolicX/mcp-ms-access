@@ -279,7 +279,7 @@ def convert_legacy_database(
     params:
         Optional dict with ``dst`` key — absolute path for the converted file.
         If omitted, the output is written alongside the source as
-        ``<name>.jet4.mdb``.
+        ``<name>.jet4.mdb``. An existing file is never replaced.
     """
     from pathlib import Path
 
@@ -299,8 +299,10 @@ def convert_legacy_database(
         src_path = Path(src)
         dst = str(src_path.with_name(src_path.stem + ".jet4.mdb"))
 
-    if not is_path_allowed(dst, allowed):
+    if not is_path_allowed(dst, allowed, must_exist=False):
         return to_mcp_result({"success": False, "error": f"Destination path not allowed: {dst}"})
+    if Path(dst).exists():
+        return to_mcp_result({"success": False, "error": f"Destination already exists: {dst}"})
 
     result = convert_jet3_to_jet4(src, dst)
     return to_mcp_result(_result_to_dict(result))

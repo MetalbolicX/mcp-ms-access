@@ -8,6 +8,9 @@ that follow the release tags.
 
 ### Fixed
 
+- `create_access_database` and `convert_legacy_database` refused every new file with a
+  "path not allowed" error. They now create it, still only inside the allowed folders,
+  and never replace an existing file.
 - `ACCESS_MCP_BACKEND` was ignored when opening a database; only `transfer_data` used it. Data
   and documentation tools now follow `dao` and `odbc`, and an invalid value is an error
   that lists the choices. **If you have it set to `odbc`, those tools now use ODBC**,
