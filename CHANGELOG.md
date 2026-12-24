@@ -4,6 +4,16 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
+## [Unreleased]
+
+### Fixed
+
+- With `ACCESS_MCP_BACKEND=com`, CSV and JSON exports and `generate_sql` now say that
+  the backend does not support them and what to use instead, rather than showing an
+  internal error.
+- Excel exports remove the hidden temporary files that an earlier, interrupted export
+  left in the same folder, once they are an hour old.
+
 ## [0.4.1] - 2026-12-23
 
 A bug-fix release. Exports, migrations and form event procedures had failures that

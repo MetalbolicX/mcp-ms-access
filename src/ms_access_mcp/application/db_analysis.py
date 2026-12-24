@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from ..backends.access import AccessAdapter
 from ..errors import Err, Result, err, ok
 
 _ok = ok
@@ -91,6 +92,12 @@ def generate_sql(
 
     if not is_path_allowed(output_path, allowed_dirs, must_exist=False):
         return _err(f"Output path not allowed: {output_path}")
+
+    if isinstance(adapter, AccessAdapter):
+        return _err(
+            "The 'com' backend cannot generate SQL. Set ACCESS_MCP_BACKEND to auto, dao or odbc "
+            "and restart the server."
+        )
 
     try:
         result = adapter.generate_sql(output_path)

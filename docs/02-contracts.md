@@ -183,6 +183,10 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     stored as text, never as a formula. Characters illegal in xlsx return an error
     and clean the staging file instead of leaving a partial workbook; more than
     the 1,048,576-row worksheet limit (header included) returns a clear error.
+    Each xlsx export first removes staging files a killed export left in the target
+    folder: only the exact `.<name>.<uuid4 hex>.tmp.xlsx` names, unchanged for an hour.
+    With `ACCESS_MCP_BACKEND=com`, csv, json and `generate_sql` are not supported;
+    the error says so and names the backends that do support them.
 
 ## MCP tool annotations
 

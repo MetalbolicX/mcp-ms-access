@@ -7,7 +7,9 @@ import datetime as _datetime
 import inspect
 import json
 import math
+import os
 import re
+import time
 from collections.abc import Callable
 from decimal import Decimal
 from functools import cache
@@ -148,6 +150,33 @@ def _cleanup_staging(staged: Path) -> None:
     """Remove the temporary xlsx path we created; never the pre-existing target."""
     try:
         staged.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+#: Exactly the names ``_staging_xlsx_path`` creates (uuid4 hex), and nothing else.
+_STAGING_XLSX_NAME_RE = re.compile(r"\..+\.[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\.tmp\.xlsx")
+
+#: A staging file unchanged for this long belongs to a killed export, not a running one.
+_STAGING_MAX_AGE_SECONDS = 3600
+
+
+def _remove_abandoned_staging(folder: Path) -> None:
+    """Remove staging files a killed export left in ``folder``; never fails the export."""
+    oldest_allowed = time.time() - _STAGING_MAX_AGE_SECONDS
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not _STAGING_XLSX_NAME_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    if (
+                        entry.is_file(follow_symlinks=False)
+                        and entry.stat(follow_symlinks=False).st_mtime < oldest_allowed
+                    ):
+                        _cleanup_staging(Path(entry.path))
+                except OSError:
+                    continue
     except OSError:
         pass
 
@@ -351,6 +380,7 @@ def export_data(
     if format == "xlsx":
         target = Path(output_path)
         staged = _staging_xlsx_path(target)
+        _remove_abandoned_staging(staged.parent)
         if isinstance(adapter, AccessAdapter):
             try:
                 affected = adapter.export_table_to_xlsx(
@@ -383,6 +413,12 @@ def export_data(
             return write_result
         return _finalize_staged_xlsx(
             staged, target, output_path, write_result.rowcount, report_progress=False
+        )
+
+    if isinstance(adapter, AccessAdapter):
+        return _err(
+            f"The 'com' backend cannot export {format}. Use format 'xlsx', or set "
+            "ACCESS_MCP_BACKEND to auto, dao or odbc and restart the server."
         )
 
     try:
