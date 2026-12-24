@@ -417,8 +417,8 @@ def export_data(
 
     if isinstance(adapter, AccessAdapter):
         return _err(
-            f"The 'com' backend cannot export {format}. Use format 'xlsx', or set "
-            "ACCESS_MCP_BACKEND to auto, dao or odbc and restart the server."
+            f"The 'com' backend cannot export {format}. Use format 'xlsx', or open "
+            "the database with the auto, dao or odbc backend."
         )
 
     try:

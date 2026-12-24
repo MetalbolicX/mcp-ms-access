@@ -98,7 +98,8 @@ class DatabaseUseCases:
         """Initialize with backend selection and policy.
 
         Args:
-            backend: Backend name ("auto", "dao", "odbc", "access")
+            backend: Backend name ("auto", "dao", "odbc", "com"); "auto" follows
+                ``ACCESS_MCP_BACKEND`` when a database is opened
             readonly: If True, all write operations are rejected
             allowed_dirs: List of allowed directories for file operations
         """
@@ -161,9 +162,11 @@ class DatabaseUseCases:
             orphan_data = _session_backup.detect_orphaned_backup(db_path)
 
         try:
+            # "auto" is no preference, so it leaves the choice to ACCESS_MCP_BACKEND.
+            requested = None if self._backend_name == "auto" else self._backend_name
             self._adapter = BackendSelector.get_adapter(
                 db_path=db_path,
-                backend=cast(Literal["odbc", "com", "dao", "auto"] | None, self._backend_name),
+                backend=cast(Literal["odbc", "com", "dao", "auto"] | None, requested),
                 capabilities=DATA_READ_CAPS,
             )
 

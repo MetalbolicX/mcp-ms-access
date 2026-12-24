@@ -95,8 +95,8 @@ def generate_sql(
 
     if isinstance(adapter, AccessAdapter):
         return _err(
-            "The 'com' backend cannot generate SQL. Set ACCESS_MCP_BACKEND to auto, dao or odbc "
-            "and restart the server."
+            "The 'com' backend cannot generate SQL. Open the database with the auto, dao "
+            "or odbc backend."
         )
 
     try:

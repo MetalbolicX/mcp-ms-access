@@ -124,6 +124,10 @@ class BackendSelector:
             resolved = _normalize_backend(backend)
         else:
             resolved = _normalize_backend(env_value)
+            if resolved == "com":
+                # Access cannot list tables or run queries, so the setting must not
+                # route data work to it; COM-only capabilities still select it below.
+                resolved = "auto"
 
         requires_com_flag = _requires_com(capabilities)
 

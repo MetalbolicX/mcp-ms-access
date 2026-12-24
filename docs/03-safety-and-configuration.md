@@ -16,7 +16,7 @@ variables + CLI flags + the two credential stores (below).
 |---|---|---|---|---|
 | `ACCESS_MCP_ALLOWED_DIRS` | `;`-separated absolute dirs (Windows) | set by `configure <harness> --allow-dir <folder>` for that harness; unset → the path guard rejects every path | Path allowlist for all database access | `safety.py:15,62`; `cli_format.py:11`; `server.py:17`; `cli.py` configure targets |
 | `ACCESS_MCP_PROFILE` | one of 8 profile names | unset → `core` | Tool surface for MCP server / `mcp` subcommand | `profiles.py:84-95,130`; `cli.py:1479` |
-| `ACCESS_MCP_BACKEND` | `auto \| odbc \| com \| dao` | `auto` | Backend adapter selection; invalid value raises at normalization | `backends/__init__.py:80,121-181` |
+| `ACCESS_MCP_BACKEND` | `auto \| odbc \| com \| dao` | `auto` | Backend used to open a database for the data and documentation tools and `transfer_data` (`extract_schema` picks its own backend; creating a database uses DAO); `--backend dao` or `odbc` wins over it. `com` behaves like `auto` there, because Access cannot serve those tools. Form, report, macro and VBA tools always use Access. An invalid value makes the open fail with the accepted list | `backends/__init__.py:80,121-181` |
 | `ACCESS_MCP_ENABLE_VBA_WRITES` | `1 \| true \| yes` (casefolded) | unset → **off** | Opt-in gate for 10 VBA/macro write tools | `application/automation.py:68-76` |
 | `ACCESS_MCP_CREDENTIALS_FILE` | filesystem path | unset → `%USERPROFILE%\.ms-access-mcp\credentials.json` | Overrides global credential store location | `credentials.py:13,260-276` |
 
@@ -79,9 +79,8 @@ the driver handle with `readonly=True` (`backends/odbc.py`).
 Read-only opens through Access COM set `AutomationSecurity` to
 `msoAutomationSecurityForceDisable` (3) before `OpenCurrentDatabase`, so AutoExec
 macros and startup-form code do not run during a read, even when the database
-sits in a trusted location. This covers MCP read tools in every profile and,
-with `ACCESS_MCP_BACKEND=com`, the core tools, CLI commands run without
-`--allow-write`, and the documentation worker. Write tools open exactly as
+sits in a trusted location. This covers MCP read tools in every profile that
+open through Access. Write tools open exactly as
 before, startup code included. Automation, versioning and maintenance tools
 declare their own read intent (`com_read_only`) to the session registry, and a
 declared intent always wins over the session's `readonly` flag

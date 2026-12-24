@@ -185,8 +185,8 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     the 1,048,576-row worksheet limit (header included) returns a clear error.
     Each xlsx export first removes staging files a killed export left in the target
     folder: only the exact `.<name>.<uuid4 hex>.tmp.xlsx` names, unchanged for an hour.
-    With `ACCESS_MCP_BACKEND=com`, csv, json and `generate_sql` are not supported;
-    the error says so and names the backends that do support them.
+    A `DatabaseUseCases(backend="com")` caller gets an error for csv, json and
+    `generate_sql` that names the backends that support them.
 
 ## MCP tool annotations
 

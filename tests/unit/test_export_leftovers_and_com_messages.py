@@ -46,8 +46,8 @@ def test_com_text_export_says_what_to_do(tmp_path, export_format):
 
     assert isinstance(result, Err)
     assert result.message == (
-        f"The 'com' backend cannot export {export_format}. Use format 'xlsx', or set "
-        "ACCESS_MCP_BACKEND to auto, dao or odbc and restart the server."
+        f"The 'com' backend cannot export {export_format}. Use format 'xlsx', or open "
+        "the database with the auto, dao or odbc backend."
     )
     assert list(tmp_path.iterdir()) == []
 
@@ -57,8 +57,8 @@ def test_com_generate_sql_says_what_to_do(tmp_path):
 
     assert isinstance(result, Err)
     assert result.message == (
-        "The 'com' backend cannot generate SQL. Set ACCESS_MCP_BACKEND to auto, dao or odbc "
-        "and restart the server."
+        "The 'com' backend cannot generate SQL. Open the database with the auto, dao "
+        "or odbc backend."
     )
     assert list(tmp_path.iterdir()) == []
 

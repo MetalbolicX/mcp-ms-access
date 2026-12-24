@@ -8,9 +8,15 @@ that follow the release tags.
 
 ### Fixed
 
-- With `ACCESS_MCP_BACKEND=com`, CSV and JSON exports and `generate_sql` now say that
-  the backend does not support them and what to use instead, rather than showing an
-  internal error.
+- `ACCESS_MCP_BACKEND` was ignored when opening a database; only `transfer_data` used it. Data
+  and documentation tools now follow `dao` and `odbc`, and an invalid value is an error
+  that lists the choices. **If you have it set to `odbc`, those tools now use ODBC**,
+  which cannot do everything DAO can, such as creating saved queries. `--backend dao` or
+  `odbc` still wins.
+- `ACCESS_MCP_BACKEND=com` now behaves like `auto` for `transfer_data` too, instead of failing:
+  Access cannot serve the data tools. Form, report, macro and VBA tools always use Access.
+- Python code that opens a database with `backend="com"` gets a clear error for CSV and
+  JSON exports and `generate_sql`, rather than an internal one.
 - Excel exports remove the hidden temporary files that an earlier, interrupted export
   left in the same folder, once they are an hour old.
 
