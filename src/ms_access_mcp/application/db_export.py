@@ -161,13 +161,22 @@ _STAGING_XLSX_NAME_RE = re.compile(r"\..+\.[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f
 _STAGING_MAX_AGE_SECONDS = 3600
 
 
-def _remove_abandoned_staging(folder: Path) -> None:
-    """Remove staging files a killed export left in ``folder``; never fails the export."""
+def _remove_abandoned_staging(target: Path) -> None:
+    """Remove staging files a killed export left beside ``target``; never fails the export.
+
+    ``target`` itself is kept even when it is named like a staging file, because a failed
+    export must leave it untouched.
+    """
+    folder = target.absolute().parent
+    target_name = os.path.normcase(target.name)
     oldest_allowed = time.time() - _STAGING_MAX_AGE_SECONDS
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if not _STAGING_XLSX_NAME_RE.fullmatch(entry.name):
+                if (
+                    not _STAGING_XLSX_NAME_RE.fullmatch(entry.name)
+                    or os.path.normcase(entry.name) == target_name
+                ):
                     continue
                 try:
                     if (
@@ -380,7 +389,7 @@ def export_data(
     if format == "xlsx":
         target = Path(output_path)
         staged = _staging_xlsx_path(target)
-        _remove_abandoned_staging(staged.parent)
+        _remove_abandoned_staging(target)
         if isinstance(adapter, AccessAdapter):
             try:
                 affected = adapter.export_table_to_xlsx(

@@ -37,6 +37,8 @@ def opened(tmp_path, monkeypatch):
     ("setting", "expected"),
     [
         (None, DaoAdapter),
+        ("", DaoAdapter),
+        ("  ", DaoAdapter),
         ("auto", DaoAdapter),
         ("dao", DaoAdapter),
         ("odbc", OdbcAdapter),

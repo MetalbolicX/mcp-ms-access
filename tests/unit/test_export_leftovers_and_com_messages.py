@@ -94,6 +94,19 @@ def test_xlsx_export_keeps_recent_staging_and_every_other_file(tmp_path):
     assert {p.name for p in tmp_path.iterdir()} == {p.name for p in kept} | {folder.name, "out.xlsx"}
 
 
+def test_a_failed_export_keeps_a_target_named_like_a_staging_file(tmp_path, monkeypatch):
+    target = _leftover(tmp_path, f".out.xlsx.{HEX}.tmp.xlsx", 3700)
+
+    def fail(self, *args, **kwargs):
+        raise RuntimeError("no such table")
+
+    monkeypatch.setattr(_ComAdapter, "export_table_to_xlsx", fail)
+    result = export_data(_ComAdapter(), None, [tmp_path], "Nope", str(target).upper(), "xlsx")
+
+    assert isinstance(result, Err)
+    assert target.read_bytes() == b"partial"
+
+
 def test_a_leftover_that_cannot_be_removed_does_not_fail_the_export(tmp_path, monkeypatch):
     stuck = _leftover(tmp_path, f".out.xlsx.{HEX}.tmp.xlsx", 3700)
     attempts = []

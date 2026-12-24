@@ -118,7 +118,7 @@ class BackendSelector:
         capabilities: BackendCapabilities | None = None,
     ):
         """Construct an adapter selected by the explicit value, environment, and capabilities."""
-        env_value = os.environ.get("ACCESS_MCP_BACKEND", "auto")
+        env_value = os.environ.get("ACCESS_MCP_BACKEND", "").strip() or "auto"
         env_explicit = "ACCESS_MCP_BACKEND" in os.environ
         if backend is not None:
             resolved = _normalize_backend(backend)

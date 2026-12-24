@@ -20,3 +20,6 @@ Branch `fix/export-messages-and-staging` from main `dfa2d12` (v0.4.1).
 - L2 The live check of `29d3afd` showed the setting was ignored on open: `DatabaseUseCases` passed an explicit
   "auto". User: "Make the setting work (recommended)"; for `com`, "Treat it like auto, and document it
   (recommended)". Risk item 3 (shared backend selection). Creating a database keeps using DAO.
+- L3 review-40d0deca2efd2494 approved `29d3afd` + `a7ad164` (two suggestions, not applied: `unlink` never follows
+  a link). Independent verify: S1-S3 met. Fixed from it: an export target named like a staging file is never
+  swept, and an empty setting means `auto`. Older defect found: `create_access_database` path check.
