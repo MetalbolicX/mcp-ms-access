@@ -15,10 +15,12 @@ def strip_password(text: str) -> str:
     """
     import re
 
+    # A braced value ends at a single "}"; "}}" is an escaped brace and ";" is just text.
+    # One that never ends (a cut-off message) is removed up to the end of the text.
+    value = r"(?:\{(?:[^}]|\}\})*(?:\}|$)|(?:\"[^\"]*\"|'[^']*'|[^;]*)(?=[;:]|$))"
     patterns = [
-        re.compile(r"(?i)(?:^|;)\s*PWD\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^;]*)(?=[;:]|$)", re.IGNORECASE),
-        re.compile(r"(?i)(?:^|;)\s*Password\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^;]*)(?=[;:]|$)", re.IGNORECASE),
-        re.compile(r"(?i)(?:^|;)\s*Jet OLEDB:Database Password\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^;]*)(?=[;:]|$)", re.IGNORECASE),
+        re.compile(rf"(?:^|;)\s*{key}\s*=\s*{value}", re.IGNORECASE)
+        for key in ("PWD", "Password", "Jet OLEDB:Database Password")
     ]
     result = text
     for pattern in patterns:
