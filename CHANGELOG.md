@@ -4,7 +4,11 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
-## [Unreleased]
+## [0.4.2] - unreleased
+
+A security and bug-fix release. **Updating is recommended for everyone:** earlier versions
+can delete a normal table when asked to unlink it. If you set `ACCESS_MCP_BACKEND`, read
+the note about it below first.
 
 ### Fixed
 
@@ -15,8 +19,9 @@ that follow the release tags.
 - Through the MCP server, creating and replacing links always failed with "Ambiguous: both
   connect_ref and connect_string are set", and so did refreshing one with a new
   connection. One connection field is now enough.
-- `create_linked_table` failed with "Invalid argument" for every link, and
-  `get_linked_tables` listed Access system tables instead of links. Both now work.
+- `create_linked_table` failed with "Invalid argument" for ODBC links, such as SQL Server
+  or PostgreSQL tables, and `get_linked_tables` listed Access system tables and missed
+  ODBC links. Both now work.
 - A query on a linked table that needs a login, such as a PostgreSQL or SQL Server table
   whose password is not saved, froze the server. It now returns an error that names the
   table. Read such tables in Access for now.
@@ -43,8 +48,14 @@ that follow the release tags.
   or replacing a link that was saved with its password removes it.
 - Error messages remove a password in braces completely. One that contained `;` was
   removed only up to the `;`.
-- Paths that point to a hidden data stream inside a file (`file.accdb:name`) are refused
-  everywhere. Exports could write into one.
+- File paths that point to a hidden data stream inside another file (`file.accdb:name`)
+  are refused. In 0.4.1, exports could write hidden data into an existing file inside
+  the allowed folders that way.
+
+### Known issues
+
+- `maintenance_compact_repair`, `extract_schema` and `get_system_tables` always fail when
+  called through the MCP server. They change nothing. Fixes are planned next.
 
 ## [0.4.1] - 2026-12-23
 
