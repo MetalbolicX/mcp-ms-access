@@ -1,8 +1,7 @@
 """Pydantic param models for linked-table tool boundaries (mcp_tools/ddl.py).
 
-Field defaults mirror the raw ``p.get`` pulls they replace — presence
-semantics are preserved exactly (e.g. refresh's connect_string may be
-absent → None).
+The tools treat an empty ``connect_string`` or ``connect_ref`` as not given, so a
+default never looks like a second connection.
 """
 
 from __future__ import annotations

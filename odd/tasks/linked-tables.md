@@ -10,6 +10,11 @@ Branch `fix/linked-tables` from main `8ff8f49`. Goes into 0.4.2.
 - S4: a saved link holds no user name and no password, also after refreshing one that was saved with them.
 - S5: error messages remove a braced password whole (`{a;b}}c}`), and up to the end if it is cut off.
 - S6: links work in a process that already used pyodbc. A hidden link stays hidden.
+- S8: through the MCP server, one connection field is enough: an absent or empty one counts as not given. Two are
+  still refused. Create and upsert without a connection say what is required.
+- S9: SQL that reaches an ODBC server link or pass-through query without a login, also through saved queries, is
+  refused with an error that names it; so is refreshing such a link without a connection. Links with a password,
+  integrated login, a DSN or a file source, and sources this session logged in to, are not refused.
 - S7: `alter_table` operations after a `rename_table` apply to the renamed table (found by the
   corrected fake; adapter only, the tools send one action per call).
 
@@ -25,4 +30,11 @@ Branch `fix/linked-tables` from main `8ff8f49`. Goes into 0.4.2.
   while deleting the old link or restoring its attributes left a duplicate: now every step rolls back.
   Not changed: pooling off is process-wide by design; links made by other tools can show `UID=` in the list.
   Older defect found: `maintenance_compact_repair` fails, `AccessAdapter` has no `compact_repair`.
+- L5 Release gate G16 (first test through the real server) was RED: the parameter models default both fields to `""`
+  and the tools forwarded both, so every call was "Ambiguous". A unit test had pinned those `""`. Branch
+  `fix/linked-table-params`; two live tests now go through the server.
+- L6 Measured: reading a PostgreSQL link without a login hangs the engine in a bare script too; `dbDriverNoPrompt`
+  without credentials hangs as well. With one logged-in connection open, the link reads in 0.1 s. The ODBC backend
+  fails cleanly. User: "Clear error now, automatic login later (recommended)"; for the later version, "Yes, if the
+  profile matches exactly (recommended)".
 - Risk: items 1 (deletes tables), 2 (credentials) and 3 (shared password cleanup, process-wide pooling).

@@ -1191,6 +1191,8 @@ class DatabaseUseCases:
         resolved, err_msg = self._resolve_connect_arg(connect_string, connect_ref)
         if err_msg is not None:
             return _err(err_msg)
+        if not resolved:
+            return _err("connect_ref (a saved profile) or connect_string is required.")
         adapter = self._get_adapter(connection_name)
         if adapter is None:
             return _err("Not connected")
@@ -1319,6 +1321,8 @@ class DatabaseUseCases:
         resolved, err_msg = self._resolve_connect_arg(connect_string, connect_ref)
         if err_msg is not None:
             return _err(err_msg)
+        if not resolved:
+            return _err("connect_ref (a saved profile) or connect_string is required.")
         adapter = self._get_adapter(connection_name)
         if adapter is None:
             return _err("Not connected")

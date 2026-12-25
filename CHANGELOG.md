@@ -12,8 +12,14 @@ that follow the release tags.
   `unlink_table` and `upsert_linked_table` deleted a normal table, with its data, when
   given its name. They now refuse and change nothing.
 - `upsert_linked_table` keeps the old link until the new one works.
+- Through the MCP server, creating and replacing links always failed with "Ambiguous: both
+  connect_ref and connect_string are set", and so did refreshing one with a new
+  connection. One connection field is now enough.
 - `create_linked_table` failed with "Invalid argument" for every link, and
   `get_linked_tables` listed Access system tables instead of links. Both now work.
+- A query on a linked table that needs a login, such as a PostgreSQL or SQL Server table
+  whose password is not saved, froze the server. It now returns an error that names the
+  table. Read such tables in Access for now.
 - Links work after the ODBC backend or migration was used in the same server session.
 - Refreshing a hidden link keeps it hidden.
 - `create_access_database` and `convert_legacy_database` refused every new file with a

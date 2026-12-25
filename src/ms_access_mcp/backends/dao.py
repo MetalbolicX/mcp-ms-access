@@ -143,6 +143,48 @@ def _replace_link(db: Any, name: str, source_table: str, connect_string: str) ->
         raise
 
 
+class LinkLoginRequiredError(Exception):
+    """A linked table or pass-through query would make the driver wait for a login."""
+
+    def __init__(self, name: str, *, pass_through: bool = False) -> None:
+        """Name the object that needs the login."""
+        kind = "Pass-through query" if pass_through else "Linked table"
+        super().__init__(
+            f"{kind} '{name}' needs a login, and the database does not store one. "
+            "Read it in Access, where you can log in."
+        )
+
+
+def _connect_values(connect: str) -> dict[str, str]:
+    """Split a connection string into lower-case keys and their values; braces may hold ``;``."""
+    pairs = re.findall(r"([^=;{}]+)=(\{(?:[^}]|\}\})*\}|[^;]*)", connect)
+    return {key.strip().casefold(): value.strip().casefold() for key, value in pairs}
+
+
+def _source_of(connect: str) -> tuple[str, ...]:
+    """Identify the server and database behind a connection string, without the login."""
+    values = _connect_values(connect)
+    return tuple(values.get(key, "") for key in ("driver", "server", "port", "database"))
+
+
+def _needs_login(connect: str) -> bool:
+    """Return True for an ODBC server source that has no password and no integrated login.
+
+    A DSN may hold the login itself, and file sources (no ``SERVER``) have none.
+    """
+    values = _connect_values(connect)
+    return (
+        connect[:5].casefold() == "odbc;"
+        and "driver" in values
+        and "server" in values
+        and not values.keys() & {"pwd", "password", "trusted_connection", "authentication"}
+    )
+
+
+def _mentions(text: str, name: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE) is not None
+
+
 class DaoAdapter:
     """Windows-only DAO backend with a long-lived Database handle.
 
@@ -165,6 +207,7 @@ class DaoAdapter:
         self._owns_dispatcher = dispatcher is None
         self._dispatcher: ComDispatcher = dispatcher if dispatcher is not None else ComDispatcher()
         self._connected: bool = False
+        self._logged_in: set[tuple[str, ...]] = set()
         self._schema: Any = None  # initialized on first use
         self._db_ops: Any = None
 
@@ -208,6 +251,7 @@ class DaoAdapter:
             logger.warning("DaoAdapter.disconnect close_dao_database failed: %s", e)
         finally:
             self._connected = False
+            self._logged_in.clear()
             if self._owns_dispatcher:
                 self._dispatcher.shutdown()
 
@@ -388,6 +432,38 @@ class DaoAdapter:
     # Row CRUD via DAO
     # -------------------------------------------------------------------------- #
 
+    def _refuse_missing_login(self, sql: str) -> None:
+        """Refuse SQL that reaches a link without a login: the driver would wait for one forever.
+
+        Follows the saved queries that the SQL uses. A source this session already logged in
+        to is fine, because the engine reuses that connection.
+        """
+        db = self._dispatcher.current_db
+
+        def blocked(connect: str) -> bool:
+            return _needs_login(connect) and _source_of(connect) not in self._logged_in
+
+        try:
+            tables = [db.TableDefs(i) for i in range(db.TableDefs.Count)]
+            links = [t.Name for t in tables if t.Attributes & _DAO_ATTACHED_ODBC_TABLE and blocked(t.Connect)]
+            queries = [db.QueryDefs(i) for i in range(db.QueryDefs.Count)]
+            pending = [sql]
+            while pending:
+                text = pending.pop()
+                for name in links:
+                    if _mentions(text, name):
+                        raise LinkLoginRequiredError(name)
+                for query in [q for q in queries if _mentions(text, q.Name)]:
+                    queries.remove(query)
+                    if blocked(query.Connect):
+                        raise LinkLoginRequiredError(query.Name, pass_through=True)
+                    pending.append(query.SQL)
+        except LinkLoginRequiredError:
+            raise
+        except Exception:
+            # The check must never break SQL that would have worked.
+            logger.debug("link login check failed", exc_info=True)
+
     def execute_query(
         self,
         sql: str,
@@ -437,6 +513,7 @@ class DaoAdapter:
             rs = None
             try:
                 db = self._dispatcher.current_db
+                self._refuse_missing_login(sql)
                 rs = db.OpenRecordset(query_sql)
                 try:
                     columns = [rs.Fields(i).Name for i in range(rs.Fields.Count)]
@@ -515,6 +592,7 @@ class DaoAdapter:
                 return None
             try:
                 if rs is None:
+                    self._refuse_missing_login(sql)
                     rs = self._dispatcher.current_db.OpenRecordset(sql)
                     if rs.EOF:
                         finished = True
@@ -574,6 +652,7 @@ class DaoAdapter:
                     cols = ", ".join(f"[{c}]" for c in row.keys())
                     vals = ", ".join(_format_dao_value(v) for v in row.values())
                     sql = f"INSERT INTO [{table_name}] ({cols}) VALUES ({vals})"
+                    self._refuse_missing_login(sql)
                     db.Execute(sql, DAO_DB_FAIL_ON_ERROR)
                     total_affected += db.RecordsAffected
                 return WriteResult(success=True, affected=total_affected)
@@ -615,6 +694,7 @@ class DaoAdapter:
                             f"[{c}] = {_format_dao_value(v)}" for c, v in where_dict.items()
                         )
                         sql += f" WHERE {where_clause}"
+                self._refuse_missing_login(sql)
                 db.Execute(sql, DAO_DB_FAIL_ON_ERROR)
                 return WriteResult(success=True, affected=db.RecordsAffected)
             except Exception as e:
@@ -651,6 +731,7 @@ class DaoAdapter:
                             f"[{c}] = {_format_dao_value(v)}" for c, v in where_dict.items()
                         )
                         sql += f" WHERE {where_clause}"
+                self._refuse_missing_login(sql)
                 db.Execute(sql, DAO_DB_FAIL_ON_ERROR)
                 return WriteResult(success=True, affected=db.RecordsAffected)
             except Exception as e:
@@ -666,6 +747,7 @@ class DaoAdapter:
 
         def _do() -> int:
             db = self._dispatcher.current_db
+            self._refuse_missing_login(sql)
             db.Execute(sql, DAO_DB_FAIL_ON_ERROR)
             return db.RecordsAffected
 
@@ -690,6 +772,7 @@ class DaoAdapter:
                 if not stmt.strip():
                     continue
                 try:
+                    self._refuse_missing_login(stmt)
                     db.Execute(stmt, DAO_DB_FAIL_ON_ERROR)
                     results.append({"statement": stmt[:60], "success": True})
                 except Exception as e:
@@ -947,6 +1030,8 @@ class DaoAdapter:
 
         def _do(db: Any) -> None:
             tdef = _require_link(db, name)
+            if connect_string is None:
+                self._refuse_missing_login(name)
             if tdef.Attributes & _DAO_ATTACH_SAVE_PASSWORD:
                 # The flag cannot be cleared on an existing link, so replace it.
                 _replace_link(db, name, tdef.SourceTableName, connect_string or tdef.Connect)
@@ -989,6 +1074,8 @@ class DaoAdapter:
         def _do() -> dict:
             try:
                 change(self._dispatcher.current_db)
+                if connect_string:
+                    self._logged_in.add(_source_of(connect_string))
                 return {"success": True}
             except Exception as e:
                 err = str(e)

@@ -188,8 +188,8 @@ def create_linked_table(path: str, params: dict[str, Any] | None = None, confirm
     result = uc.create_linked_table(
         name=parsed.name,
         source_table=parsed.source_table,
-        connect_string=parsed.connect_string,
-        connect_ref=parsed.connect_ref,
+        connect_string=parsed.connect_string or None,
+        connect_ref=parsed.connect_ref or None,
         connection_name=parsed.connection_name,
         confirm=confirm,
     )
@@ -212,8 +212,8 @@ def refresh_linked_table(path: str, params: dict[str, Any] | None = None, confir
     uc = _new_db(readonly=False)
     result = uc.refresh_linked_table(
         name=parsed.name,
-        connect_string=parsed.connect_string,
-        connect_ref=parsed.connect_ref,
+        connect_string=parsed.connect_string or None,
+        connect_ref=parsed.connect_ref or None,
         connection_name=parsed.connection_name,
         confirm=confirm,
     )
@@ -248,8 +248,8 @@ def upsert_linked_table(path: str, params: dict[str, Any] | None = None, confirm
     result = uc.upsert_linked_table(
         name=parsed.name,
         source_table=parsed.source_table,
-        connect_string=parsed.connect_string,
-        connect_ref=parsed.connect_ref,
+        connect_string=parsed.connect_string or None,
+        connect_ref=parsed.connect_ref or None,
         connection_name=parsed.connection_name,
         confirm=confirm,
     )

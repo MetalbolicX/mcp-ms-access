@@ -364,15 +364,15 @@ class TestParsedParamForwarding:
     """Positive controls — valid linked-table params forward with live defaults."""
 
     def test_create_linked_table_valid_params_forward_defaults(self, monkeypatch):
-        """create_linked_table forwards ''/''/'default' defaults for absent keys."""
+        """create_linked_table forwards None/None/'default' for absent keys."""
         captured = _fake_ddl_uc(monkeypatch)
         fn, _desc, _ann = ddl._TOOLS["create_linked_table"]
         fn(path="dummy.mdb", params={"name": "remote_tbl", "source_table": "tbl"}, confirm=True)
         kwargs = captured["create_linked_table"]["kwargs"]
         assert kwargs["name"] == "remote_tbl"
         assert kwargs["source_table"] == "tbl"
-        assert kwargs["connect_string"] == ""
-        assert kwargs["connect_ref"] == ""
+        assert kwargs["connect_string"] is None
+        assert kwargs["connect_ref"] is None
         assert kwargs["connection_name"] == "default"
         assert kwargs["confirm"] is True
 

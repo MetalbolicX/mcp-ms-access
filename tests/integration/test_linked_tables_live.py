@@ -5,6 +5,7 @@ PostgreSQL runs only when ``ACCESS_MCP_TEST_PG_BIN`` names a folder with initdb,
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -14,10 +15,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from mcp.client import Client
 
 from ms_access_mcp.application import database as database_module
 from ms_access_mcp.application.database import DatabaseUseCases
+from ms_access_mcp.credentials import write_profile
 from ms_access_mcp.errors import Err, Ok
+from ms_access_mcp.server import build_server
 from tests.helpers.throwaway_postgres import PG_BIN_VARIABLE, throwaway_postgres
 
 pytestmark = [
@@ -230,3 +234,72 @@ def test_a_postgres_link_never_stores_the_login(database, tmp_path, monkeypatch)
     for secret in ("s3;cr", "s3%3bcr", "UID=ana"):
         assert secret.encode("utf-16-le") not in raw
         assert secret.encode() not in raw
+
+
+def _through_the_server(path: Path, steps: list[tuple[str, dict]]) -> list[dict]:
+    """Call tools the way a client does, so the published parameters are covered too."""
+
+    async def run() -> list[dict]:
+        async with Client(build_server("full")) as client:
+            return [
+                (await client.call_tool(tool, {"path": str(path), **arguments})).structured_content
+                for tool, arguments in steps
+            ]
+
+    return asyncio.run(run())
+
+
+def _link_steps(source_table: str, connection: dict) -> list[tuple[str, dict]]:
+    create = {"name": "pets", "source_table": source_table, **connection}
+    read = ("query_data", {"sql": "SELECT name FROM [pets] WHERE id = 1"})
+    return [
+        ("create_linked_table", {"params": create, "confirm": True}), read,
+        ("refresh_linked_table", {"params": {"name": "pets", **connection}, "confirm": True}), read,
+        ("upsert_linked_table", {"params": create, "confirm": True}), read,
+        ("unlink_table", {"params": {"name": "pets"}, "confirm": True}),
+        ("get_linked_tables", {}),
+    ]
+
+
+def _assert_every_step_worked(results: list[dict], pet: str) -> None:
+    assert [result["success"] for result in results] == [True] * 8, results
+    assert [results[i]["data"][0]["name"] for i in (1, 3, 5)] == [pet] * 3
+    assert results[7]["data"] == []
+
+
+def test_the_whole_life_of_a_link_through_the_server(sqlite_source, tmp_path, monkeypatch):
+    path = tmp_path / "front.accdb"
+    shutil.copy2(FIXTURE, path)
+    monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
+
+    _assert_every_step_worked(
+        _through_the_server(path, _link_steps("pets", {"connect_string": sqlite_source("one")})), "one"
+    )
+
+
+@pytest.mark.skipif(PG_BIN_VARIABLE not in os.environ, reason=f"set {PG_BIN_VARIABLE} to run PostgreSQL")
+def test_a_link_without_a_login_is_an_error_and_never_freezes_the_server(tmp_path, monkeypatch):
+    _require_driver(PG_DRIVER)
+    path = tmp_path / "front.accdb"
+    shutil.copy2(FIXTURE, path)
+    monkeypatch.setattr("ms_access_mcp.backends.dispatcher.ComDispatcher.DISPATCH_TIMEOUT", 20.0)
+    monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
+    monkeypatch.setenv("ACCESS_MCP_CREDENTIALS_FILE", str(tmp_path / "credentials.json"))
+    with throwaway_postgres(tmp_path, "create table pets(id int primary key, name text); insert into pets values (1, 'rex')") as port:
+        write_profile(
+            "test-only",
+            f"ODBC;DRIVER={{{PG_DRIVER}}};SERVER=127.0.0.1;PORT={port};DATABASE=postgres;UID=ana;PWD={{s3;cr}}}}et}};",
+        )
+        steps = _link_steps("public.pets", {"connect_ref": "test-only"})
+        steps.insert(2, ("refresh_linked_table", {"params": {"name": "pets"}, "confirm": True}))
+        steps.insert(3, ("query_data", {"sql": "SELECT COUNT(*) AS n FROM [Orders]"}))
+        results = _through_the_server(path, steps)
+
+    needs_login = (
+        "Linked table 'pets' needs a login, and the database does not store one. "
+        "Read it in Access, where you can log in."
+    )
+    assert [r["success"] for r in results] == [True, False, False, True, True, False, True, False, True, True], results
+    assert [r["error"] for r in results if not r["success"]] == [needs_login] * 4
+    assert results[3]["data"] == [{"n": 6}]
+    assert results[-1]["data"] == []

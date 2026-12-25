@@ -176,6 +176,7 @@ class FakeQueryDef:
     def __init__(self, name: str, sql: str = "") -> None:
         self.Name = name
         self.SQL = sql
+        self.Connect = ""
 
 
 class FakeQueryDefs:
@@ -185,7 +186,13 @@ class FakeQueryDefs:
         self.deleted: list[str] = []
         self.fail_lookup = False
 
-    def __call__(self, name: str) -> FakeQueryDef:
+    @property
+    def Count(self) -> int:
+        return len(self._qdefs)
+
+    def __call__(self, name: int | str) -> FakeQueryDef:
+        if isinstance(name, int):
+            return list(self._qdefs.values())[name]
         if self.fail_lookup:
             raise FakeComError(f"QueryDef '{name}' not found")
         if name not in self._qdefs:
