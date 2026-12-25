@@ -20,8 +20,8 @@ The MCP SDK 2.4 upgrade and the DSN-less skill are not part of it.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S2 | parent inline | |
-| T2 | S3, S4 | worker (gates), parent checks | |
+| T1 | S1, S2 | parent inline | `c085d3d` |
+| T2 | S3, S4, S6 | worker (gates), parent checks | report commit |
 | T3 | S5 | parent, after user approval | |
 
 ## Log
@@ -33,4 +33,6 @@ The MCP SDK 2.4 upgrade and the DSN-less skill are not part of it.
 - L4 The second gate run was RED on `36168b4`: G16 found that the link tools failed through the server; reading a link
   without a login also froze it. Both fixed on main (`fa00e3f`, `2bdf8cb`). Rebased; every gate runs again.
 - L5 User: `extract_schema` and `get_system_tables` are fixed "Right after 0.4.2 (recommended)"; known defects.
+- L6 Third gate run on `7917838`: G1-G16 all green. User approved the final changelog ("Approve: merge, push, tag when
+  all is green") and updating the global tool after the tag ("Yes, update it (recommended)").
 - Risk: item 5 (release).

@@ -4,7 +4,7 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
-## [0.4.2] - unreleased
+## [0.4.2] - 2026-12-24
 
 A security and bug-fix release. **Updating is recommended for everyone:** earlier versions
 can delete a normal table when asked to unlink it. If you set `ACCESS_MCP_BACKEND`, read
