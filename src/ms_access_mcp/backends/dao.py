@@ -143,6 +143,14 @@ def _replace_link(db: Any, name: str, source_table: str, connect_string: str) ->
         raise
 
 
+def _find(db: Any, collection: str, name: str) -> Any:
+    """Return the DAO object called ``name``, or None when it is missing or cannot be read."""
+    try:
+        return getattr(db, collection)(name)
+    except Exception:
+        return None
+
+
 class LinkLoginRequiredError(Exception):
     """A linked table or pass-through query would make the driver wait for a login."""
 
@@ -177,12 +185,41 @@ def _needs_login(connect: str) -> bool:
         connect[:5].casefold() == "odbc;"
         and "driver" in values
         and "server" in values
-        and not values.keys() & {"pwd", "password", "trusted_connection", "authentication"}
+        and not values.keys() & {"pwd", "password", "authentication"}
+        and values.get("trusted_connection", "no") in {"no", "false", "0"}
     )
 
 
-def _mentions(text: str, name: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE) is not None
+#: A text literal, a quoted name, a bare word or a mark that changes what the next name means.
+_SQL_TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\[([^\]]*)\]|`([^`]*)`|(\w+)|([().,;])""")
+
+
+def _objects_used(sql: str) -> set[str]:
+    """Return the names that ``sql`` uses as tables or queries, not as text, columns or aliases."""
+    names: set[str] = set()
+    reading, outer, previous = "", [], ""
+    for bracketed, quoted, word, mark in _SQL_TOKEN.findall(sql):
+        upper = word.upper()
+        if mark == "(":
+            outer.append(reading)
+            reading = "list" if reading == "list" else ""
+        elif mark == ")":
+            reading = outer.pop() if outer else ""
+        elif mark == "," and reading == "on":
+            reading = "list"
+        elif upper in {"FROM", "JOIN", "UPDATE"}:
+            reading = "list"
+        elif upper in {"INTO", "EXEC", "EXECUTE"}:
+            reading = "one"
+        elif upper == "ON":
+            reading = "on"
+        elif upper in {"WHERE", "GROUP", "HAVING", "ORDER", "UNION", "SELECT", "SET", "VALUES", "PIVOT"}:
+            reading = ""
+        elif reading in {"list", "one"} and (name := bracketed or quoted or word) and previous not in {".", "AS"}:
+            names.add(name)
+            reading = "" if reading == "one" else reading
+        previous = upper or mark
+    return names or {sql.strip(" \t\r\n;[]`")}
 
 
 class DaoAdapter:
@@ -439,30 +476,21 @@ class DaoAdapter:
         to is fine, because the engine reuses that connection.
         """
         db = self._dispatcher.current_db
-
-        def blocked(connect: str) -> bool:
-            return _needs_login(connect) and _source_of(connect) not in self._logged_in
-
-        try:
-            tables = [db.TableDefs(i) for i in range(db.TableDefs.Count)]
-            links = [t.Name for t in tables if t.Attributes & _DAO_ATTACHED_ODBC_TABLE and blocked(t.Connect)]
-            queries = [db.QueryDefs(i) for i in range(db.QueryDefs.Count)]
-            pending = [sql]
-            while pending:
-                text = pending.pop()
-                for name in links:
-                    if _mentions(text, name):
-                        raise LinkLoginRequiredError(name)
-                for query in [q for q in queries if _mentions(text, q.Name)]:
-                    queries.remove(query)
-                    if blocked(query.Connect):
-                        raise LinkLoginRequiredError(query.Name, pass_through=True)
-                    pending.append(query.SQL)
-        except LinkLoginRequiredError:
-            raise
-        except Exception:
-            # The check must never break SQL that would have worked.
-            logger.debug("link login check failed", exc_info=True)
+        pending, seen = _objects_used(sql), set()
+        while pending:
+            name = pending.pop()
+            if name.casefold() in seen:
+                continue
+            seen.add(name.casefold())
+            table = _find(db, "TableDefs", name)
+            query = None if table else _find(db, "QueryDefs", name)
+            found = table or query
+            if found is None or (table and table.Attributes & _DAO_ATTACH_SAVE_PASSWORD):
+                continue
+            if _needs_login(found.Connect) and _source_of(found.Connect) not in self._logged_in:
+                raise LinkLoginRequiredError(found.Name, pass_through=table is None)
+            if query and not query.Connect:
+                pending |= _objects_used(query.SQL)
 
     def execute_query(
         self,
@@ -648,11 +676,11 @@ class DaoAdapter:
                 db = self._dispatcher.current_db
                 rows = data if isinstance(data, list) else [data]
                 total_affected = 0
+                self._refuse_missing_login(f"INSERT INTO [{table_name}]")
                 for row in rows:
                     cols = ", ".join(f"[{c}]" for c in row.keys())
                     vals = ", ".join(_format_dao_value(v) for v in row.values())
                     sql = f"INSERT INTO [{table_name}] ({cols}) VALUES ({vals})"
-                    self._refuse_missing_login(sql)
                     db.Execute(sql, DAO_DB_FAIL_ON_ERROR)
                     total_affected += db.RecordsAffected
                 return WriteResult(success=True, affected=total_affected)
@@ -1074,7 +1102,7 @@ class DaoAdapter:
         def _do() -> dict:
             try:
                 change(self._dispatcher.current_db)
-                if connect_string:
+                if connect_string and not _needs_login(connect_string):
                     self._logged_in.add(_source_of(connect_string))
                 return {"success": True}
             except Exception as e:

@@ -76,12 +76,66 @@ def test_links_that_can_connect_are_not_refused(adapter, dispatcher, connect):
     assert adapter.execute_query("SELECT * FROM [pets]").success is True
 
 
-@pytest.mark.parametrize("sql", ["SELECT * FROM Orders", "SELECT pets_total FROM Orders", "SELECT mypets FROM Orders"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM Orders WHERE note = 'pets' OR note = \"from pets\" OR note = 'it''s from pets'",
+        "SELECT pets, Orders.pets, id AS pets FROM Orders AS pets WHERE pets > 1 ORDER BY pets",
+        "SELECT * FROM Orders AS a INNER JOIN Orders AS b ON a.pets = b.pets GROUP BY pets HAVING pets > 1",
+        "SELECT [my pets] FROM [pets 2], mypets, pets_total",
+        "INSERT INTO Orders (id, pets) VALUES (1, 'from pets')",
+        "UPDATE Orders SET pets = 1 WHERE pets = 2",
+    ],
+)
 def test_other_tables_still_work(adapter, dispatcher, sql):
     _link(dispatcher, PG)
     dispatcher.db.recordset_rows = [{"id": 1}]
 
     assert adapter.execute_query(sql).success is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "pets",
+        "select * from PETS",
+        "SELECT * FROM Orders, pets",
+        "SELECT * FROM (Orders AS o LEFT JOIN Orders AS b ON (o.id = b.id)) INNER JOIN [pets] ON o.id = pets.id",
+        "SELECT * FROM Orders AS o INNER JOIN Orders AS b ON o.id = b.id, pets",
+        "SELECT * FROM (SELECT id FROM Orders WHERE id > 1) AS q, pets",
+        "SELECT * FROM Orders WHERE id IN (SELECT id FROM pets)",
+        "SELECT id FROM Orders UNION SELECT id FROM pets",
+        "SELECT * INTO copy FROM pets",
+        "INSERT INTO pets (id) SELECT id FROM Orders",
+        "UPDATE Orders INNER JOIN pets ON Orders.id = pets.id SET Orders.x = 1",
+        "DELETE pets.* FROM pets",
+    ],
+)
+def test_every_way_to_use_the_link_is_refused(adapter, dispatcher, sql):
+    _link(dispatcher, PG)
+
+    assert adapter.execute_query(sql).error == _message("pets")
+
+
+def test_a_link_name_with_special_characters_is_refused(adapter, dispatcher):
+    _link(dispatcher, PG, name="mis años-2.x")
+
+    assert adapter.execute_query("SELECT * FROM [mis años-2.x]").error == _message("mis años-2.x")
+
+
+def test_a_link_saved_with_its_login_is_not_refused(adapter, dispatcher):
+    # A server that trusts the connection has a user name and no password.
+    _link(dispatcher, PG + "UID=ana;")
+    dispatcher.db.table_defs("pets").Attributes |= 0x20000
+
+    assert adapter.execute_query("SELECT * FROM pets").success is True
+
+
+def test_a_link_made_without_a_login_is_still_refused(adapter, dispatcher):
+    assert adapter.create_linked_table("pets", "public.pets", PG)["success"] is True
+    dispatcher.db.table_defs("pets").Attributes = ODBC_LINK
+
+    assert adapter.execute_query("SELECT * FROM pets").error == _message("pets")
 
 
 def test_a_saved_query_that_uses_the_link_is_refused(adapter, dispatcher):

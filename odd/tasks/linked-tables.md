@@ -37,4 +37,7 @@ Branch `fix/linked-tables` from main `8ff8f49`. Goes into 0.4.2.
   without credentials hangs as well. With one logged-in connection open, the link reads in 0.1 s. The ODBC backend
   fails cleanly. User: "Clear error now, automatic login later (recommended)"; for the later version, "Yes, if the
   profile matches exactly (recommended)".
+- L7 review-21cccce289cb1100 on `fa00e3f`: R4-1, the name was matched anywhere in the SQL text. Corrected: only names
+  used as tables or queries count and are looked up directly; an insert is checked once. Measured live: refusals
+  and local queries take milliseconds with 500 tables and 500 queries. Independent verify: S8 met, no tool freezes.
 - Risk: items 1 (deletes tables), 2 (credentials) and 3 (shared password cleanup, process-wide pooling).

@@ -159,7 +159,7 @@ class FakeTableDefs:
         if isinstance(key, int):
             return self._tdefs[key]
         for tdef in self._tdefs:
-            if tdef.Name == key:
+            if tdef.Name.casefold() == key.casefold():
                 return tdef
         raise FakeComError(f"Item not found: {key}")
 
