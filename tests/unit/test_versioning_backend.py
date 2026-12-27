@@ -179,11 +179,11 @@ class TestNotConnected:
 class TestSafeFilename:
     """safe_filename helper replaces illegal chars."""
 
-    def test_illegal_chars_replaced(self):
+    def test_illegal_chars_encoded(self):
         dispatcher = FakeDispatcher(started=True)
         backend = VersioningBackend(dispatcher)
         result = backend._safe_filename('frmMain:Sales*')
-        assert result == "frmMain_Sales_"
+        assert result == "frmMain%3ASales%2A"
         assert "/" not in result
         assert ":" not in result
         assert "*" not in result
@@ -694,6 +694,28 @@ class TestCompareVersioning:
         assert "frmSame" in unchanged_names
 
 
+    def test_removed_duplicate_consecutive_line_is_changed(self):
+        db_content = (
+            "Version =21\r\nBegin Form\r\n"
+            "    Width =100\r\n    Width =100\r\nEnd\r\n"
+        )
+        file_content = "Version =21\r\nBegin Form\r\n    Width =100\r\nEnd\r\n"
+        self._make_form_files([("frmDup", file_content)])
+        self.dispatcher.access_app.CurrentProject.AllForms = make_fake_all_forms(["frmDup"])
+        self.dispatcher.access_app.CurrentProject.AllReports = make_fake_all_forms([])
+        self.dispatcher.access_app.CurrentProject.AllMacros = make_fake_all_forms([])
+        self.dispatcher.access_app.CurrentProject.AllQueries = make_fake_all_forms([])
+
+        def save_side_effect(kind, name, path):
+            self._write_bom_text(path, db_content)
+
+        self.dispatcher.access_app.SaveAsText = save_side_effect
+
+        result = self.backend.compare_versioning(self.tmpdir)
+        assert [item.name for item in result.changed] == ["frmDup"]
+        assert [item.name for item in result.unchanged] == []
+
+
 class TestExportSchemaDdl:
     """Schema DDL: CREATE TABLE and ALTER TABLE files."""
 
@@ -737,6 +759,8 @@ class TestExportSchemaDdl:
 
         assert result.success is True
         schema_dir = self.tmpdir / "schema"
+        assert result.ddl_tables == str(schema_dir / "ddl_tables.sql")
+        assert result.ddl_relationships == str(schema_dir / "ddl_relationships.sql")
         assert (schema_dir / "ddl_tables.sql").exists()
         assert (schema_dir / "ddl_relationships.sql").exists()
         content = (schema_dir / "ddl_tables.sql").read_text()
@@ -827,13 +851,7 @@ class TestAdapterExportAllListingWiring:
 
     def test_export_all_passes_all_listing_callables(self, monkeypatch, tmp_path):
         from ms_access_mcp.backends.access import AccessAdapter
-        from ms_access_mcp.models import (
-            ExportAllResult,
-            FormInfo,
-            MacroInfo,
-            ModuleInfo,
-            ReportInfo,
-        )
+        from ms_access_mcp.models import ExportAllResult
 
         adapter = AccessAdapter(str(tmp_path / "db.accdb"))
         recorded: dict = {}
@@ -846,10 +864,10 @@ class TestAdapterExportAllListingWiring:
                 )
 
         monkeypatch.setattr(adapter, "_versioning", RecordingVersioning())
-        monkeypatch.setattr(adapter, "get_forms", lambda: [FormInfo(name="Form1")])
-        monkeypatch.setattr(adapter, "get_reports", lambda: [ReportInfo(name="Report2")])
-        monkeypatch.setattr(adapter, "get_macros", lambda: [MacroInfo(name="Mac3")])
-        monkeypatch.setattr(adapter, "get_modules", lambda: [ModuleInfo(name="Mod4")])
+        monkeypatch.setattr(adapter, "_versioning_form_names", lambda: ["Form1"])
+        monkeypatch.setattr(adapter, "_versioning_report_names", lambda: ["Report2"])
+        monkeypatch.setattr(adapter, "_versioning_macro_names", lambda: ["Mac3"])
+        monkeypatch.setattr(adapter, "_standard_module_names", lambda: ["Mod4"])
         monkeypatch.setattr(adapter, "_list_query_names", lambda: ["Qry5"])
 
         result = adapter.export_all_versioning(str(tmp_path / "out"))
@@ -956,3 +974,303 @@ class TestModuleImportEncodingContract:
         enc = locale.getpreferredencoding(False) or "cp1252"
         assert captured["bytes"] == text.encode(enc, errors="replace")
         assert not Path(captured["path"]).exists(), "vba module temp file leaked"
+
+
+class TestModuleImportFailureRollback:
+    """An existing module keeps its code when replacing the code fails."""
+
+    def test_existing_module_restored_when_add_from_string_fails(self):
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        calls: list[str] = []
+
+        class FakeCodeModule:
+            def __init__(self) -> None:
+                self.lines = "Old code line"
+
+            @property
+            def CountOfLines(self) -> int:
+                return 1 if self.lines else 0
+
+            def Lines(self, start: int, count: int) -> str:
+                return self.lines
+
+            def DeleteLines(self, start: int, count: int) -> None:
+                self.lines = ""
+
+            def AddFromString(self, code: str) -> None:
+                calls.append(code)
+                if len(calls) == 1:
+                    raise RuntimeError("rejected")
+                self.lines = code
+
+        comp = MagicMock()
+        comp.Name = "modExisting"
+        comp.Type = 1
+        cm = FakeCodeModule()
+        comp.CodeModule = cm
+
+        class Components:
+            Count = 1
+
+            def __call__(self, index: int):
+                return comp
+
+            def __getitem__(self, index: int):
+                return comp
+
+        class Project:
+            VBComponents = Components()
+
+        class Projects:
+            Count = 1
+
+            def __call__(self, index: int):
+                return Project()
+
+            def __getitem__(self, index: int):
+                return Project()
+
+        vbe = MagicMock()
+        vbe.VBProjects = Projects()
+        dispatcher.access_app.VBE = vbe
+
+        assert backend.import_module_from_text("modExisting", "New code") is False
+        assert calls == ["New code", "Old code line"]
+        assert cm.CountOfLines == 1
+
+
+class TestWindowsFilenameEncoding:
+    def test_encoding_round_trips_and_avoids_collisions(self):
+        from ms_access_mcp.backends.versioning import (
+            decode_filename_component,
+            encode_filename_component,
+        )
+
+        names = ["A/B", "A_B", "A B", "50% off?", "CON", "CON.txt", "Trailing.", "Trailing "]
+        encoded = [encode_filename_component(name) for name in names]
+        assert len(set(encoded)) == len(names)
+        assert encoded[0] == "A%2FB"
+        assert encoded[1] == "A_B"
+        assert encoded[2] == "A B"
+        assert encoded[3] == "50%25 off%3F"
+        assert encoded[4] == "%43ON"
+        assert encoded[5] == "%43ON.txt"
+        assert encoded[6] == "Trailing%2E"
+        assert encoded[7] == "Trailing%20"
+        for name, value in zip(names, encoded):
+            assert decode_filename_component(value) == name
+
+    def test_legacy_filenames_decode_literally_without_percent_sequence(self):
+        from ms_access_mcp.backends.versioning import decode_filename_component
+
+        assert decode_filename_component("A_B") == "A_B"
+        assert decode_filename_component("50% off_") == "50% off_"
+        assert decode_filename_component("A%20B") == "A B"
+
+
+class TestExportAllEncodedNames:
+    def test_export_all_and_import_all_keep_name_collisions_distinct(self):
+        tmpdir = Path(tempfile.mkdtemp())
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        names = ["A/B", "A_B", "A B", "50% off?", "CON"]
+
+        def save_side_effect(kind, name, path):
+            with Path(path).open("wb") as f:
+                f.write(b"\xff\xfe")
+                f.write(f"query:{name}".encode("utf-16-le"))
+
+        dispatcher.access_app.SaveAsText = save_side_effect
+        result = backend.export_all_versioning(tmpdir, list_queries=lambda: names)
+
+        assert result.success is True
+        files = sorted(path.name for path in (tmpdir / "queries").iterdir())
+        assert files == sorted(
+            [
+                "queries_A%2FB.txt",
+                "queries_A_B.txt",
+                "queries_A B.txt",
+                "queries_50%25 off%3F.txt",
+                "queries_%43ON.txt",
+            ]
+        )
+
+        imported = []
+
+        def fake_import_query(name, content):
+            imported.append((name, content))
+            return True
+
+        monkeypatch_backend = backend
+        monkeypatch_backend.import_query_from_text = fake_import_query
+        import_result = backend.import_all_versioning(tmpdir)
+        assert import_result.errors is None
+        imported_by_name = dict(imported)
+        assert set(imported_by_name) == set(names)
+        for name in names:
+            assert imported_by_name[name] == f"query:{name}"
+
+
+class TestAtomicWrite:
+    def test_atomic_write_leaves_no_temp_and_preserves_target_on_failure(self, monkeypatch):
+        from ms_access_mcp.backends.versioning import atomic_write_bytes
+
+        tmpdir = Path(tempfile.mkdtemp())
+        target = tmpdir / "out.txt"
+        atomic_write_bytes(target, b"one")
+        assert target.read_bytes() == b"one"
+        assert list(tmpdir.iterdir()) == [target]
+
+        def fail_replace(self, other):
+            raise OSError("replace failed")
+
+        monkeypatch.setattr(Path, "replace", fail_replace)
+        with pytest.raises(OSError, match="replace failed"):
+            atomic_write_bytes(target, b"two")
+        assert target.read_bytes() == b"one"
+        assert list(tmpdir.iterdir()) == [target]
+
+    def test_export_all_and_schema_ddl_use_shared_atomic_write(self, monkeypatch):
+        import ms_access_mcp.backends.versioning as versioning_module
+
+        tmpdir = Path(tempfile.mkdtemp())
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        calls = []
+        original = versioning_module.atomic_write_bytes
+
+        def recording(path, data):
+            calls.append(Path(path).name)
+            original(path, data)
+
+        def fake_save(kind, name, path):
+            with Path(path).open("wb") as f:
+                f.write(b"\xff\xfe")
+                f.write("Content".encode("utf-16-le"))
+
+        dispatcher.access_app.SaveAsText = fake_save
+        monkeypatch.setattr(versioning_module, "atomic_write_bytes", recording)
+        backend.export_all_versioning(tmpdir, list_queries=lambda: ["QryOne"])
+        backend.export_schema_ddl(
+            tmpdir,
+            list_tables=lambda: [{"name": "T", "columns": [{"name": "ID", "type": "Long", "size": 4}]}],
+            list_relationships=lambda: [],
+        )
+        assert "queries_QryOne.txt" in calls
+        assert "ddl_tables.sql" in calls
+        assert "ddl_relationships.sql" in calls
+
+
+class TestListingFailures:
+    def test_export_all_listing_failures_name_kind_and_keep_earlier_files(self):
+        tmpdir = Path(tempfile.mkdtemp())
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        queries_dir = tmpdir / "queries"
+        queries_dir.mkdir()
+        earlier = queries_dir / "queries_QryExisting.txt"
+        earlier.write_bytes(b"earlier bytes")
+
+        def failing_lister():
+            raise RuntimeError("list boom")
+
+        for keyword, expected in [
+            ("list_forms", "form"),
+            ("list_reports", "report"),
+            ("list_macros", "macro"),
+            ("list_queries", "query"),
+            ("list_modules", "module"),
+        ]:
+            result = backend.export_all_versioning(tmpdir, **{keyword: failing_lister})
+            assert result.success is False, keyword
+            assert expected in (result.error or "").lower(), (keyword, result.error)
+            assert earlier.read_bytes() == b"earlier bytes"
+            assert sorted(p.name for p in queries_dir.iterdir()) == [earlier.name]
+
+    def test_export_schema_ddl_listing_failures_name_kind_and_keep_files(self):
+        tmpdir = Path(tempfile.mkdtemp())
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        schema_dir = tmpdir / "schema"
+        schema_dir.mkdir()
+        tables_file = schema_dir / "ddl_tables.sql"
+        rels_file = schema_dir / "ddl_relationships.sql"
+        tables_file.write_text("OLD TABLES", encoding="utf-8")
+        rels_file.write_text("OLD RELS", encoding="utf-8")
+        tables = [{"name": "T", "columns": [{"name": "ID", "type": "Long", "size": 4}]}]
+        rels = [{"name": "R", "table": "T", "foreign_table": "T", "columns": ["ID"], "foreign_columns": ["ID"]}]
+
+        def failing_tables():
+            raise RuntimeError("table boom")
+
+        result = backend.export_schema_ddl(
+            tmpdir, list_tables=failing_tables, list_relationships=lambda: rels
+        )
+        assert result.success is False
+        assert "table" in (result.error or "").lower()
+        assert tables_file.read_text(encoding="utf-8") == "OLD TABLES"
+        assert rels_file.read_text(encoding="utf-8") == "OLD RELS"
+
+        def failing_rels():
+            raise RuntimeError("relationship boom")
+
+        result = backend.export_schema_ddl(
+            tmpdir, list_tables=lambda: tables, list_relationships=failing_rels
+        )
+        assert result.success is False
+        assert "relationship" in (result.error or "").lower()
+        assert tables_file.read_text(encoding="utf-8") == "OLD TABLES"
+        assert rels_file.read_text(encoding="utf-8") == "OLD RELS"
+
+    def test_export_schema_ddl_empty_relationships_is_success(self):
+        tmpdir = Path(tempfile.mkdtemp())
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        result = backend.export_schema_ddl(
+            tmpdir,
+            list_tables=lambda: [{"name": "T", "columns": [{"name": "ID", "type": "Long", "size": 4}]}],
+            list_relationships=lambda: [],
+        )
+        assert result.success is True
+        assert result.relationships_exported == 0
+        assert Path(result.ddl_relationships or "").read_bytes() == b""
+
+    def test_access_list_query_names_propagates_failure(self, monkeypatch):
+        from ms_access_mcp.backends.access import AccessAdapter
+
+        adapter = AccessAdapter("db.accdb")
+
+        class BadQueryDefs:
+            def __iter__(self):
+                raise RuntimeError("QueryDefs failed")
+
+        class FakeDB:
+            QueryDefs = BadQueryDefs()
+
+        monkeypatch.setattr(adapter._dispatcher, "_started", True)
+        monkeypatch.setattr(adapter._dispatcher, "_current_db", FakeDB(), raising=False)
+        monkeypatch.setattr(adapter._dispatcher, "call", lambda fn: fn())
+        with pytest.raises(RuntimeError, match="QueryDefs failed"):
+            adapter._list_query_names()
+
+    def test_access_schema_ddl_listers_propagate_failure(self, monkeypatch):
+        from ms_access_mcp.backends.access import AccessAdapter
+        from ms_access_mcp.backends.schema_inspector import SchemaInspector
+
+        adapter = AccessAdapter("db.accdb")
+        monkeypatch.setattr(adapter._dispatcher, "_started", True)
+
+        def fail_tables(self):
+            raise RuntimeError("tables failed")
+
+        monkeypatch.setattr(SchemaInspector, "get_tables", fail_tables)
+        with pytest.raises(RuntimeError, match="tables failed"):
+            adapter._schema_ddl_tables()
+
+        def fail_rels(self):
+            raise RuntimeError("relationships failed")
+
+        monkeypatch.setattr(SchemaInspector, "get_relationships", fail_rels)
+        with pytest.raises(RuntimeError, match="relationships failed"):
+            adapter._schema_ddl_relationships()

@@ -4,6 +4,41 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
+## [Unreleased]
+
+### Fixed
+
+- Exporting an object with any of the versioning tools (or the form and report text
+  tools) now writes the real Access text for queries, forms, reports, macros and VBA
+  modules. Earlier builds used the wrong Access object types, so query, report and
+  macro exports could be empty.
+- An empty or failed export is now an error. It no longer replaces an existing
+  exported file with an empty one. All exports write to a temporary file in the same
+  folder, check it is complete, and only then replace the target file; no temporary
+  file is left behind. Exporting a name that does not exist is also an error.
+- A listing failure is now an error that names the table, relationship or object kind
+  that could not be listed, and leaves earlier exported files untouched. A database
+  with no relationships still exports successfully with an empty relationship file.
+- Exported object names now use one reversible Windows-safe file name encoding, so
+  names such as `A/B`, `A_B`, `A B`, `50% off?` and `CON` do not overwrite each other.
+  Older exported file names without a `%XX` sequence still import under the same name
+  as before.
+- `versioning_export_all` now lists every object of each kind and reports the ones it
+  could not export in new `failed` (per kind) and `errors` result fields. Form and
+  report code modules are no longer exported as standard modules, so importing an
+  export tree no longer fails on them.
+- `versioning_export_schema_ddl` now writes the tables and relationships of the
+  database to `schema/ddl_tables.sql` and `schema/ddl_relationships.sql`. Its
+  `ddl_tables` and `ddl_relationships` result fields hold those file paths, as before.
+- `versioning_import_all` restores what `versioning_export_all` wrote into an empty
+  database, and `versioning_compare` reports no differences after that round trip
+  without hiding real duplicate-line changes.
+- Importing an object that fails is now an error (`versioning_import_object`), and it
+  leaves any existing object with that name unchanged. Replacing a module's code is
+  also rolled back when the replacement fails.
+- Importing or exporting a report through the text tools now uses the same working
+  versioning path as `versioning_export_object` / `versioning_import_object`.
+
 ## [0.4.2] - 2026-12-25
 
 A security and bug-fix release. **Updating is recommended for everyone:** earlier versions

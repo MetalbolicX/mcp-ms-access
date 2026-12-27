@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..backends.versioning import atomic_write_bytes, encode_filename_component
 from ..errors import Err, Ok, Result, operation_error
 from ..errors import err as _err
 from ..errors import ok as _ok
@@ -104,8 +105,13 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
 
         try:
             data = getattr(self._adapter, export_method)(name)
+            if not isinstance(data, str) or not data.strip():
+                return _err(
+                    f"Export of {kind} '{name}' failed: Access returned no text "
+                    "(object missing or export failed)"
+                )
             prefix, ext = resolved[2], resolved[3]
-            safe_name = "".join(c if c.isalnum() or c in "_-" else "_" for c in name)
+            safe_name = encode_filename_component(name)
             output = Path(out_dir) / f"{prefix}_{safe_name}{ext}"
             output_path = str(output)
             if not is_path_allowed(output.parent, self._allowed_dirs, must_exist=False):
@@ -113,7 +119,7 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
             output.parent.mkdir(parents=True, exist_ok=True)
             if not is_path_allowed(output_path, self._allowed_dirs, must_exist=False):
                 return _err("Output path not allowed")
-            output.write_bytes(data.encode("utf-8"))
+            atomic_write_bytes(output, data.encode("utf-8"))
             return _ok(data={"kind": kind, "name": name, "data": data, "output_path": output_path})
         except Exception as e:
             return operation_error(e)
@@ -135,6 +141,8 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
                     "output_dir": result.output_dir,
                     "file_count": result.file_count,
                     "exported": result.exported,
+                    "failed": result.failed or {k: [] for k in result.exported},
+                    "errors": result.errors,
                 }
             )
         except Exception as e:
@@ -163,7 +171,9 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
             else:
                 text_data = raw.decode("utf-8", errors="replace")
 
-            getattr(self._adapter, import_method)(name, text_data)
+            ok = getattr(self._adapter, import_method)(name, text_data)
+            if not ok:
+                return _err(f"Import of {kind} '{name}' failed")
             return _ok(data={"kind": kind, "name": name, "input_path": file_path})
         except Exception as e:
             return operation_error(e)

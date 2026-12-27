@@ -299,7 +299,13 @@ def _check_export_all(ctx: Any, result: dict[str, Any]) -> None:
 def _check_schema_ddl(ctx: Any, result: dict[str, Any]) -> None:
     data = result["data"]
     assert data["tables_exported"] >= 8, data
-    assert "CREATE TABLE" in data["ddl_tables"].upper()
+    from pathlib import Path
+
+    tables_path = Path(data["ddl_tables"])
+    rels_path = Path(data["ddl_relationships"])
+    assert tables_path.is_file(), data["ddl_tables"]
+    assert rels_path.is_file(), data["ddl_relationships"]
+    assert "CREATE TABLE" in tables_path.read_text(encoding="utf-8").upper()
 
 
 def _check_nested_text_contains(needle: str) -> Callable[[Any, dict[str, Any]], None]:
@@ -1168,14 +1174,8 @@ CASES: dict[str, Case] = {
     "export_report_to_text": Case(
         {"path": PathRef("main"), "params": {"name": "McpReport"}},
         check=_check_text_nonempty,
-        xfail_reason=(
-            "export_report_to_text: acReport passed as 4 (acMacro) returns empty text"
-        ),
     ),
-    "import_report_from_text": Case(
-        _import_report_args,
-        xfail_reason="import_report_from_text: operation failed: import_report_from_text returned False (acReport passed as 4/acMacro at reports.py:614)",
-    ),
+    "import_report_from_text": Case(_import_report_args),
     # macros
     "create_macro": Case(
         {"path": PathRef("main"), "params": {"name": "McpMacro"}, "confirm": True}
@@ -1284,9 +1284,6 @@ CASES: dict[str, Case] = {
     "versioning_export_object": Case(
         _versioning_export_object_args,
         check=_check_export_object_query,
-        xfail_reason=(
-            "versioning_export_object(query): acQuery passed as 5 (acModule) exports empty text"
-        ),
     ),
     "versioning_export_all": Case(
         {
@@ -1294,10 +1291,6 @@ CASES: dict[str, Case] = {
             "out_dir": PathRef("export_all_dir"),
         },
         check=_check_export_all,
-        xfail_reason=(
-            "versioning_export_all: exported reports=[], macros=[], queries=[] "
-            "(report/macro/query SaveAsText use wrong AcObjectType constants)"
-        ),
         timeout=120.0,
     ),
     "versioning_compare": Case(
@@ -1309,10 +1302,6 @@ CASES: dict[str, Case] = {
     "versioning_export_schema_ddl": Case(
         {"path": PathRef("main"), "out_dir": PathRef("ddl_dir")},
         check=_check_schema_ddl,
-        xfail_reason=(
-            "versioning_export_schema_ddl: tables_exported=0, relationships_exported=0 "
-            "(AccessAdapter.export_schema_ddl passes no table/relationship listers)"
-        ),
     ),
     "versioning_import_object": Case(
         {
@@ -1377,6 +1366,5 @@ CASES: dict[str, Case] = {
         },
         check=_check_import_all,
         timeout=120.0,
-        xfail_reason="versioning_import_all: errors ['modules/Form_McpForm: import returned False', 'modules/Form_McpFormImported: import returned False'] (export_all writes form document modules as modules)",
     ),
 }

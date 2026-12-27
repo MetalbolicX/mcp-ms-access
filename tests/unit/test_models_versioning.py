@@ -21,14 +21,14 @@ class TestObjectKindKindMap:
     def test_form_code_is_2(self):
         assert ObjectKind.KIND_MAP()["form"].save_as_text_code == 2
 
-    def test_report_code_is_4(self):
-        assert ObjectKind.KIND_MAP()["report"].save_as_text_code == 4
+    def test_report_code_is_3(self):
+        assert ObjectKind.KIND_MAP()["report"].save_as_text_code == 3
 
-    def test_macro_code_is_8(self):
-        assert ObjectKind.KIND_MAP()["macro"].save_as_text_code == 8
+    def test_macro_code_is_4(self):
+        assert ObjectKind.KIND_MAP()["macro"].save_as_text_code == 4
 
-    def test_query_code_is_5(self):
-        assert ObjectKind.KIND_MAP()["query"].save_as_text_code == 5
+    def test_query_code_is_1(self):
+        assert ObjectKind.KIND_MAP()["query"].save_as_text_code == 1
 
     def test_module_code_is_none(self):
         assert ObjectKind.KIND_MAP()["module"].save_as_text_code is None
@@ -63,6 +63,18 @@ class TestExportAllResult:
         )
         assert result.success is False
         assert result.error == "Not connected"
+
+    def test_construction_with_failed_and_errors_fields(self):
+        result = ExportAllResult(
+            success=True,
+            exported={"forms": ["frmA"]},
+            output_dir="/tmp/out",
+            file_count=1,
+            failed={"forms": ["frmMissing"], "reports": [], "macros": [], "queries": [], "modules": []},
+            errors=["forms/frmMissing: export failed"],
+        )
+        assert result.failed["forms"] == ["frmMissing"]
+        assert result.errors == ["forms/frmMissing: export failed"]
 
 
 class TestImportAllResult:

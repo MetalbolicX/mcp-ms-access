@@ -145,10 +145,10 @@ class ObjectKind:
     def KIND_MAP(cls) -> dict[str, ObjectKind]:
         return {
             "form": cls(kind="form", save_as_text_code=2),
-            "report": cls(kind="report", save_as_text_code=4),
+            "report": cls(kind="report", save_as_text_code=3),
             "module": cls(kind="module", save_as_text_code=None),
-            "macro": cls(kind="macro", save_as_text_code=8),
-            "query": cls(kind="query", save_as_text_code=5),
+            "macro": cls(kind="macro", save_as_text_code=4),
+            "query": cls(kind="query", save_as_text_code=1),
         }
 
 
@@ -159,6 +159,8 @@ class ExportAllResult:
     output_dir: str
     file_count: int
     error: str | None = None
+    failed: dict[str, list[str]] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
 
 
 @dataclass

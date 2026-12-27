@@ -13,13 +13,83 @@ from ..models import (
     CompareResult,
     ExportAllResult,
     ImportAllResult,
-    ObjectKind,
     ObjectTextRef,
     SchemaDdlResult,
 )
 from .protocols import VersioningDispatcherProtocol
 
 MODULE_EXT = ".bas"
+
+_ILLEGAL_WINDOWS_FILENAME_CHARS = frozenset('<>:"/\\|?*')
+_RESERVED_WINDOWS_DEVICE_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + [f"COM{i}" for i in range(1, 10)]
+    + [f"LPT{i}" for i in range(1, 10)]
+)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def encode_filename_component(name: str) -> str:
+    """Encode an object name into a reversible Windows-safe filename component."""
+    parts: list[str] = []
+    for ch in name:
+        code = ord(ch)
+        if ch == "%" or code < 32 or ch in _ILLEGAL_WINDOWS_FILENAME_CHARS:
+            for byte in ch.encode("utf-8"):
+                parts.append(f"%{byte:02X}")
+        else:
+            parts.append(ch)
+    encoded = "".join(parts)
+    if encoded and encoded[-1] in ". ":
+        encoded = encoded[:-1] + f"%{ord(encoded[-1]):02X}"
+    stem = name.split(".", 1)[0].rstrip(" .").upper()
+    if stem in _RESERVED_WINDOWS_DEVICE_NAMES and encoded:
+        encoded = f"%{ord(encoded[0]):02X}" + encoded[1:]
+    return encoded
+
+
+def decode_filename_component(encoded: str) -> str:
+    """Decode a %XX filename component; names without escapes stay literal."""
+    raw = bytearray()
+    i = 0
+    while i < len(encoded):
+        char = encoded[i]
+        if (
+            char == "%"
+            and i + 2 < len(encoded)
+            and encoded[i + 1] in _HEX_DIGITS
+            and encoded[i + 2] in _HEX_DIGITS
+        ):
+            raw.append(int(encoded[i + 1 : i + 3], 16))
+            i += 3
+            continue
+        raw.extend(char.encode("utf-8"))
+        i += 1
+    return raw.decode("utf-8", errors="replace")
+
+
+def atomic_write_bytes(path: Path | str, data: bytes) -> None:
+    """Write bytes to a same-folder temporary file, verify it, then replace target."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: str | None = None
+    try:
+        fd, temp_path = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+        )
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        if Path(temp_path).stat().st_size != len(data):
+            msg = f"short write to temporary file for {target.name}"
+            raise OSError(msg)
+        Path(temp_path).replace(target)
+        temp_path = None
+    finally:
+        if temp_path:
+            try:
+                Path(temp_path).unlink()
+            except OSError:
+                pass
 
 
 class VersioningBackend:
@@ -37,11 +107,27 @@ class VersioningBackend:
     # Object-kind constants (Access AcObjectType)
     # ------------------------------------------------------------------ #
 
+    _AC_QUERY = 1
     _AC_FORM = 2
-    _AC_REPORT = 4
-    _AC_MACRO = 8
-    _AC_QUERY = 5
+    _AC_REPORT = 3
+    _AC_MACRO = 4
     _AC_MODULE = 5  # used only for LoadFromText; modules export via VBE
+
+    _KIND_ORDER = ("form", "report", "module", "macro", "query")
+    _SUBDIR_NAMES = {
+        "form": "forms",
+        "report": "reports",
+        "module": "modules",
+        "macro": "macros",
+        "query": "queries",
+    }
+    _KIND_CODES = {
+        "form": _AC_FORM,
+        "report": _AC_REPORT,
+        "module": None,
+        "macro": _AC_MACRO,
+        "query": _AC_QUERY,
+    }
 
     # ------------------------------------------------------------------ #
     # Not-connected guard
@@ -90,6 +176,7 @@ class VersioningBackend:
         Returns True on success, False on failure.
         """
         temp_path: str | None = None
+        backup = self._save_as_text(kind, name) if self._check_connected() else ""
         try:
             fd, temp_path = tempfile.mkstemp(suffix=".txt", prefix="mcp_imp_")
             os.close(fd)
@@ -103,6 +190,25 @@ class VersioningBackend:
             self._dispatcher.call(_do)
             return True
         except Exception:
+            if backup and self._save_as_text(kind, name) != backup:
+                restore_path: str | None = None
+                try:
+                    fd, restore_path = tempfile.mkstemp(suffix=".txt", prefix="mcp_restore_")
+                    os.close(fd)
+                    with Path(restore_path).open("wb") as f:
+                        f.write(b"\xff\xfe")
+                        f.write(backup.encode("utf-16-le"))
+                    self._dispatcher.call(
+                        lambda: self._dispatcher.access_app.LoadFromText(kind, name, restore_path)
+                    )
+                except Exception:
+                    pass
+                finally:
+                    if restore_path:
+                        try:
+                            Path(restore_path).unlink()
+                        except Exception:
+                            pass
             return False
         finally:
             if temp_path:
@@ -225,9 +331,23 @@ class VersioningBackend:
 
                 try:
                     cm = target.CodeModule
-                    cm.DeleteLines(1, cm.CountOfLines)
-                    cm.AddFromString(code)
-                    return True
+                    old_count = cm.CountOfLines
+                    old_code = cm.Lines(1, old_count) if old_count > 0 else ""
+                    try:
+                        if old_count > 0:
+                            cm.DeleteLines(1, old_count)
+                        cm.AddFromString(code)
+                        return True
+                    except Exception:
+                        if old_code:
+                            try:
+                                restore_count = cm.CountOfLines
+                                if restore_count > 0:
+                                    cm.DeleteLines(1, restore_count)
+                                cm.AddFromString(old_code)
+                            except Exception:
+                                pass
+                        return False
                 except Exception:
                     return False
             except Exception:
@@ -244,7 +364,7 @@ class VersioningBackend:
 
     @staticmethod
     def _safe_filename(name: str) -> str:
-        return re.sub(r'[\\/:*?"<>|]', "_", name)
+        return encode_filename_component(name)
 
     # ------------------------------------------------------------------ #
     # Batch export
@@ -272,9 +392,30 @@ class VersioningBackend:
                 error="Not connected to database",
             )
 
-        out_path = Path(out_dir)
-        kind_map = ObjectKind.KIND_MAP()
+        resolved_lists: dict[str, list[str] | None] = {}
+        listers = [
+            ("forms", "form", list_forms),
+            ("reports", "report", list_reports),
+            ("macros", "macro", list_macros),
+            ("queries", "query", list_queries),
+            ("modules", "module", list_modules),
+        ]
+        for plural, singular, lister in listers:
+            if not callable(lister):
+                resolved_lists[plural] = None
+                continue
+            try:
+                resolved_lists[plural] = list(lister())
+            except Exception as exc:
+                return ExportAllResult(
+                    success=False,
+                    exported={},
+                    output_dir=str(out_dir),
+                    file_count=0,
+                    error=f"Failed to list {singular}: {exc}",
+                )
 
+        out_path = Path(out_dir)
         subdirs = {
             "forms": out_path / "forms",
             "reports": out_path / "reports",
@@ -286,82 +427,56 @@ class VersioningBackend:
             sub.mkdir(parents=True, exist_ok=True)
 
         exported: dict[str, list[str]] = {k: [] for k in subdirs}
+        failed: dict[str, list[str]] = {k: [] for k in subdirs}
+        errors: list[str] = []
         file_count = 0
 
-        def write_if_changed(kind_singular: str, subdir: Path, filename: str, content: str) -> bool:
+        def mark_failed(subdir_name: str, object_name: str) -> None:
+            failed[subdir_name].append(object_name)
+            errors.append(f"{subdir_name}/{object_name}: export failed")
+
+        def write_if_changed(subdir: Path, filename: str, content: str) -> bool:
             nonlocal file_count
             file_path = subdir / filename
-            if dedup and file_path.exists():
-                existing = file_path.read_bytes()
-                incoming = content.encode("utf-16-le")
-                incoming_bom = b"\xff\xfe" + incoming
-                if existing == incoming_bom:
-                    return False
-            with file_path.open("wb") as f:
-                f.write(b"\xff\xfe")
-                f.write(content.encode("utf-16-le"))
+            output_bytes = b"\xff\xfe" + content.encode("utf-16-le")
+            if dedup and file_path.exists() and file_path.read_bytes() == output_bytes:
+                return False
+            atomic_write_bytes(file_path, output_bytes)
             file_count += 1
             return True
 
-        if callable(list_forms):
-            ac_code = kind_map["form"].save_as_text_code
-            assert ac_code is not None  # noqa: S101 - callable list_forms requires form export metadata
-            for form_name in list_forms():
-                content = self._save_as_text(ac_code, form_name)
+        kind_specs = [
+            ("forms", "form", self._AC_FORM, ".txt"),
+            ("reports", "report", self._AC_REPORT, ".txt"),
+            ("macros", "macro", self._AC_MACRO, ".txt"),
+            ("queries", "query", self._AC_QUERY, ".txt"),
+            ("modules", "module", None, module_ext or MODULE_EXT),
+        ]
+        for plural, singular, ac_code, ext in kind_specs:
+            names = resolved_lists.get(plural)
+            if names is None:
+                continue
+            for object_name in names:
+                if plural == "modules":
+                    content = self.export_module_to_text(object_name)
+                else:
+                    assert ac_code is not None  # noqa: S101 - non-module kinds carry a SaveAsText code
+                    content = self._save_as_text(ac_code, object_name)
                 if content:
-                    safe = self._safe_filename(form_name)
-                    filename = f"forms_{safe}.txt"
-                    if write_if_changed("form", subdirs["forms"], filename, content):
-                        exported["forms"].append(form_name)
-
-        if callable(list_reports):
-            ac_code = kind_map["report"].save_as_text_code
-            assert ac_code is not None  # noqa: S101 - callable list_reports requires report export metadata
-            for report_name in list_reports():
-                content = self._save_as_text(ac_code, report_name)
-                if content:
-                    safe = self._safe_filename(report_name)
-                    filename = f"reports_{safe}.txt"
-                    if write_if_changed("report", subdirs["reports"], filename, content):
-                        exported["reports"].append(report_name)
-
-        if callable(list_macros):
-            ac_code = kind_map["macro"].save_as_text_code
-            assert ac_code is not None  # noqa: S101 - callable list_macros requires macro export metadata
-            for macro_name in list_macros():
-                content = self._save_as_text(ac_code, macro_name)
-                if content:
-                    safe = self._safe_filename(macro_name)
-                    filename = f"macros_{safe}.txt"
-                    if write_if_changed("macro", subdirs["macros"], filename, content):
-                        exported["macros"].append(macro_name)
-
-        if callable(list_queries):
-            ac_code = kind_map["query"].save_as_text_code
-            assert ac_code is not None  # noqa: S101 - callable list_queries requires query export metadata
-            for query_name in list_queries():
-                content = self._save_as_text(ac_code, query_name)
-                if content:
-                    safe = self._safe_filename(query_name)
-                    filename = f"queries_{safe}.txt"
-                    if write_if_changed("query", subdirs["queries"], filename, content):
-                        exported["queries"].append(query_name)
-
-        if callable(list_modules):
-            for module_name in list_modules():
-                content = self.export_module_to_text(module_name)
-                if content:
-                    safe = self._safe_filename(module_name)
-                    ext = module_ext if module_ext else MODULE_EXT
-                    filename = f"modules_{safe}{ext}"
-                    if write_if_changed("module", subdirs["modules"], filename, content):
-                        exported["modules"].append(module_name)
+                    safe = self._safe_filename(object_name)
+                    filename = f"{plural}_{safe}{ext}"
+                    if write_if_changed(subdirs[plural], filename, content):
+                        exported[plural].append(object_name)
+                else:
+                    mark_failed(plural, object_name)
 
         return ExportAllResult(
             success=True,
             exported=exported,
             output_dir=str(out_path),
             file_count=file_count,
+            failed=failed,
+            errors=errors,
         )
 
     # ------------------------------------------------------------------ #
@@ -396,14 +511,14 @@ class VersioningBackend:
 
         # Process in order: modules first (so VBA compiles before dependent objects)
         processing_order = [
-            ("modules", 5, None),
-            ("forms", 2, self.import_form_from_text),
-            ("reports", 4, self.import_report_from_text),
-            ("macros", 8, self.import_macro_from_text),
-            ("queries", 5, self.import_query_from_text),
+            ("modules", None),
+            ("forms", self.import_form_from_text),
+            ("reports", self.import_report_from_text),
+            ("macros", self.import_macro_from_text),
+            ("queries", self.import_query_from_text),
         ]
 
-        for subdir_name, ac_code, import_fn in processing_order:
+        for subdir_name, import_fn in processing_order:
             subdir = input_path / subdir_name
             if not subdir.is_dir():
                 continue
@@ -414,7 +529,8 @@ class VersioningBackend:
             file_paths = sorted({path for pattern in patterns for path in subdir.glob(pattern)})
             for file_path in file_paths:
                 content = self._decode_file(file_path)
-                name = file_path.stem[len(subdir_name) + 1:]
+                encoded_name = file_path.stem[len(subdir_name) + 1:]
+                name = decode_filename_component(encoded_name)
                 try:
                     if import_fn is None:
                         ok = self.import_module_from_text(name, content)
@@ -445,13 +561,36 @@ class VersioningBackend:
     # Compare
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _normalize_for_compare(kind: str, text: str) -> list[str]:
+        """Normalize only metadata Access regenerates on a round trip."""
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        normalized: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if kind in ("form", "report") and stripped.startswith("Checksum ="):
+                continue
+            if kind == "query" and re.match(r'dbByte\s+"PublishToWeb"\s*=', line):
+                continue
+            line = line.rstrip()
+            if (
+                kind in ("form", "report")
+                and stripped == "NoSaveCTIWhenDisabled =1"
+                and normalized
+                and normalized[-1].strip() == "NoSaveCTIWhenDisabled =1"
+            ):
+                continue
+            normalized.append(line)
+        while normalized and not normalized[-1]:
+            normalized.pop()
+        return normalized
+
     def compare_versioning(self, export_dir: Path | str) -> CompareResult:
         """Compare database objects with exported text and return the differences."""
         if not self._check_connected():
             return CompareResult(new=[], missing=[], changed=[], unchanged=[])
 
         export_path = Path(export_dir)
-        kind_map = ObjectKind.KIND_MAP()
 
         def scan_dir(subdir: Path, prefix: str, module_files: bool = False) -> dict[str, str]:
             result = {}
@@ -461,7 +600,8 @@ class VersioningBackend:
             if module_files:
                 patterns.append(f"{prefix}_*{MODULE_EXT}")
             for fp in sorted({path for pattern in patterns for path in subdir.glob(pattern)}):
-                name = fp.stem[len(prefix) + 1:]
+                encoded_name = fp.stem[len(prefix) + 1:]
+                name = decode_filename_component(encoded_name)
                 result[name] = VersioningBackend._decode_file(fp)
             return result
 
@@ -471,11 +611,12 @@ class VersioningBackend:
         def _make_export_fn(k_code: int):
             return lambda n: self._save_as_text(k_code, n)
 
-        for kind_name, kind_obj in kind_map.items():
+        for kind_name in self._KIND_ORDER:
+            kind_code = self._KIND_CODES.get(kind_name)
             if kind_name == "module":
                 export_fn = self.export_module_to_text
-            elif kind_obj.save_as_text_code is not None:
-                export_fn = _make_export_fn(kind_obj.save_as_text_code)  # noqa: E731
+            elif kind_code is not None:
+                export_fn = _make_export_fn(kind_code)  # noqa: E731
             else:
                 continue
 
@@ -496,14 +637,16 @@ class VersioningBackend:
                     db_objects[kind_name] = {}
                 try:
                     content = export_fn(name)
-                    db_objects[kind_name][name] = content
+                    if content:
+                        db_objects[kind_name][name] = content
                 except Exception:
                     pass
 
-            # Exported files: subdir and filename prefix use plural kind_name
-            subdir = export_path / f"{kind_name}s"
+            # Exported files: subdir and filename prefix use the plural kind name.
+            subdir_name = self._SUBDIR_NAMES[kind_name]
+            subdir = export_path / subdir_name
             exported_objects[kind_name] = scan_dir(
-                subdir, f"{kind_name}s", module_files=kind_name == "module"
+                subdir, subdir_name, module_files=kind_name == "module"
             )
 
         new: list[ObjectTextRef] = []
@@ -511,14 +654,14 @@ class VersioningBackend:
         changed: list[ObjectTextRef] = []
         unchanged: list[ObjectTextRef] = []
 
-        for kind_name in kind_map:
+        for kind_name in self._KIND_ORDER:
             db_dict = db_objects.get(kind_name, {})
             ex_dict = exported_objects.get(kind_name, {})
 
             for name in db_dict:
                 if name not in ex_dict:
                     new.append(ObjectTextRef(kind=cast(Literal["form", "report", "module", "macro", "query"], kind_name), name=name))
-                elif db_dict[name] != ex_dict[name]:
+                elif self._normalize_for_compare(kind_name, db_dict[name]) != self._normalize_for_compare(kind_name, ex_dict[name]):
                     changed.append(ObjectTextRef(kind=cast(Literal["form", "report", "module", "macro", "query"], kind_name), name=name))
                 else:
                     unchanged.append(ObjectTextRef(kind=cast(Literal["form", "report", "module", "macro", "query"], kind_name), name=name))
@@ -569,9 +712,14 @@ class VersioningBackend:
         try:
             def _do() -> list[str]:
                 names = []
-                all_queries = self._dispatcher.access_app.CurrentProject.AllQueries
-                for i in range(all_queries.Count):
-                    names.append(all_queries(i).Name)
+                db = getattr(self._dispatcher, "current_db", None)
+                if db is None:
+                    db = self._dispatcher.access_app.CurrentDb()
+                for qdef in db.QueryDefs:
+                    name = qdef.Name
+                    if name.startswith("~") or name.startswith("MSys"):
+                        continue
+                    names.append(name)
                 return names
             return self._dispatcher.call(_do)
         except Exception:
@@ -586,7 +734,8 @@ class VersioningBackend:
                     vbp = vbe.VBProjects(i)
                     for j in range(1, vbp.VBComponents.Count + 1):
                         comp = vbp.VBComponents(j)
-                        names.append(comp.Name)
+                        if getattr(comp, "Type", 1) == 1:
+                            names.append(comp.Name)
                 return names
             return self._dispatcher.call(_do)
         except Exception:
@@ -607,6 +756,19 @@ class VersioningBackend:
         if not self._check_connected():
             return SchemaDdlResult(success=False, error="Not connected")
 
+        try:
+            tables = list(list_tables()) if callable(list_tables) else None
+        except Exception as exc:
+            return SchemaDdlResult(success=False, error=f"Failed to list tables: {exc}")
+        try:
+            relationships = (
+                list(list_relationships()) if callable(list_relationships) else None
+            )
+        except Exception as exc:
+            return SchemaDdlResult(
+                success=False, error=f"Failed to list relationships: {exc}"
+            )
+
         out_path = Path(out_dir)
         schema_dir = out_path / "schema"
         schema_dir.mkdir(parents=True, exist_ok=True)
@@ -615,9 +777,9 @@ class VersioningBackend:
         rels_path = schema_dir / "ddl_relationships.sql"
 
         tables_exported = 0
-        if callable(list_tables):
+        if tables is not None:
             table_ddl_lines: list[str] = []
-            for tbl in list_tables():
+            for tbl in tables:
                 name = tbl.get("name", "") if isinstance(tbl, dict) else getattr(tbl, "name", str(tbl))
                 cols = tbl.get("columns", []) if isinstance(tbl, dict) else getattr(tbl, "columns", [])
                 col_defs = []
@@ -632,12 +794,13 @@ class VersioningBackend:
                 if col_defs:
                     table_ddl_lines.append(f"CREATE TABLE [{name}] (\n" + ",\n".join(col_defs) + "\n);\n")
                     tables_exported += 1
-            tables_path.write_text("\n".join(table_ddl_lines), encoding="utf-8")
+            tables_content = "\n".join(table_ddl_lines)
+            atomic_write_bytes(tables_path, tables_content.encode("utf-8"))
 
         rels_exported = 0
-        if callable(list_relationships):
+        if relationships is not None:
             rel_ddl_lines: list[str] = []
-            for rel in list_relationships():
+            for rel in relationships:
                 rname = rel.get("name", "") if isinstance(rel, dict) else getattr(rel, "name", "")
                 tbl = rel.get("table", "") if isinstance(rel, dict) else getattr(rel, "table", "")
                 ftbl = rel.get("foreign_table", "") if isinstance(rel, dict) else getattr(rel, "foreign_table", "")
@@ -650,7 +813,8 @@ class VersioningBackend:
                         f"REFERENCES [{ftbl}]({', '.join(f'[{fc}]' for fc in fcols)});\n"
                     )
                     rels_exported += 1
-            rels_path.write_text("\n".join(rel_ddl_lines), encoding="utf-8")
+            rels_content = "\n".join(rel_ddl_lines)
+            atomic_write_bytes(rels_path, rels_content.encode("utf-8"))
 
         return SchemaDdlResult(
             success=True,

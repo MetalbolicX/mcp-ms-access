@@ -784,12 +784,12 @@ class AccessAdapter:
         return self._dispatcher.call(_do)
 
     def export_form_to_text(self, form_name: str) -> str:
-        """Export a form to text representation via SaveAsText."""
-        return forms.export_form_to_text(self._dispatcher, form_name, save_object_to_text=self._save_object_to_text)
+        """Export a form to text representation via the shared versioning backend."""
+        return self._versioning.export_form_to_text(form_name)
 
     def import_form_from_text(self, form_name: str, form_data: str) -> bool:
-        """Import a form from text data via LoadFromText."""
-        return forms.import_form_from_text(self._dispatcher, form_name, form_data, load_object_from_text=self._load_object_from_text)
+        """Import a form from text data via the shared versioning backend."""
+        return self._versioning.import_form_from_text(form_name, form_data)
 
     # ------------------------------------------------------------------ #
     # Report operations
@@ -844,12 +844,12 @@ class AccessAdapter:
         return reports.set_report_section_properties(self._dispatcher, report_name, section_id, properties)
 
     def export_report_to_text(self, report_name: str) -> str:
-        """Export a report to text representation via SaveAsText."""
-        return reports.export_report_to_text(self._dispatcher, report_name, save_object_to_text=self._save_object_to_text)
+        """Export a report to text representation via the shared versioning backend."""
+        return self._versioning.export_report_to_text(report_name)
 
     def import_report_from_text(self, report_name: str, report_data: str) -> bool:
-        """Import a report from text data via LoadFromText."""
-        return reports.import_report_from_text(self._dispatcher, report_name, report_data, load_object_from_text=self._load_object_from_text)
+        """Import a report from text data via the shared versioning backend."""
+        return self._versioning.import_report_from_text(report_name, report_data)
 
     def export_macro_to_text(self, macro_name: str) -> str:
         """Export a macro using the shared versioning backend."""
@@ -884,12 +884,51 @@ class AccessAdapter:
         """
         return self._versioning.export_all_versioning(
             out_dir,
-            list_forms=lambda: [f.name for f in self.get_forms()],
-            list_reports=lambda: [r.name for r in self.get_reports()],
-            list_macros=lambda: [m.name for m in self.get_macros()],
-            list_modules=lambda: [m.name for m in self.get_modules()],
+            list_forms=self._versioning_form_names,
+            list_reports=self._versioning_report_names,
+            list_macros=self._versioning_macro_names,
+            list_modules=self._standard_module_names,
             list_queries=self._list_query_names,
         )
+
+    def _versioning_project_names(self, collection_name: str) -> list[str]:
+        """List names from an Access CurrentProject collection, raising on failure."""
+        if not self._dispatcher._started:
+            return []
+
+        def _do() -> list[str]:
+            collection = getattr(self._dispatcher.access_app.CurrentProject, collection_name)
+            return [collection(i).Name for i in range(collection.Count)]
+
+        return self._dispatcher.call(_do)
+
+    def _versioning_form_names(self) -> list[str]:
+        return self._versioning_project_names("AllForms")
+
+    def _versioning_report_names(self) -> list[str]:
+        return self._versioning_project_names("AllReports")
+
+    def _versioning_macro_names(self) -> list[str]:
+        return self._versioning_project_names("AllMacros")
+
+    def _standard_module_names(self) -> list[str]:
+        """List VBA standard modules, excluding form and report code modules."""
+        if not self._dispatcher._started:
+            return []
+
+        def _do() -> list[str]:
+            names: list[str] = []
+            vbe = self._dispatcher.access_app.VBE
+            for i in range(1, vbe.VBProjects.Count + 1):
+                vbp = vbe.VBProjects(i)
+                for j in range(1, vbp.VBComponents.Count + 1):
+                    comp = vbp.VBComponents(j)
+                    name = comp.Name
+                    if getattr(comp, "Type", 1) == 1 and not name.startswith(("Form_", "Report_")):
+                        names.append(name)
+            return names
+
+        return self._dispatcher.call(_do)
 
     def _list_query_names(self) -> list[str]:
         """List saved query names for versioning export (hiding system/temp)."""
@@ -905,11 +944,7 @@ class AccessAdapter:
                 names.append(name)
             return names
 
-        try:
-            return self._dispatcher.call(_do)
-        except Exception as exc:
-            logger.debug("_list_query_names failed: %s", exc)
-            return []
+        return self._dispatcher.call(_do)
 
     def import_all_versioning(self, input_dir):
         """Import all versioned objects through the shared backend."""
@@ -921,7 +956,37 @@ class AccessAdapter:
 
     def export_schema_ddl(self, out_dir):
         """Export schema DDL through the shared backend."""
-        return self._versioning.export_schema_ddl(out_dir)
+        return self._versioning.export_schema_ddl(
+            out_dir,
+            list_tables=self._schema_ddl_tables,
+            list_relationships=self._schema_ddl_relationships,
+        )
+
+    def _schema_ddl_tables(self):
+        """List tables and columns for DDL export, raising on listing failure."""
+        if not self._dispatcher._started:
+            return []
+        from ..schema_inspector import SchemaInspector
+
+        tables = SchemaInspector(self._dispatcher).get_tables()
+        return [
+            {
+                "name": table.name,
+                "columns": [
+                    {"name": field.name, "type": field.type, "size": field.size}
+                    for field in table.fields
+                ],
+            }
+            for table in tables
+        ]
+
+    def _schema_ddl_relationships(self):
+        """List relationships for DDL export, raising on listing failure."""
+        if not self._dispatcher._started:
+            return []
+        from ..schema_inspector import SchemaInspector
+
+        return SchemaInspector(self._dispatcher).get_relationships()
 
     # ------------------------------------------------------------------ #
     # Macro operations

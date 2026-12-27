@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ms_access_mcp.application.database import Err, Ok
 from ms_access_mcp.models import (
@@ -368,3 +369,96 @@ class TestVersioningUseCases:
 
         assert isinstance(result, Err)
         assert "disabled" in result.message
+
+
+class TestVersioningFailureRules:
+    """S5: empty exports and failed imports are errors and preserve existing state."""
+
+    def test_export_object_empty_text_is_error_and_preserves_existing_file(self, tmp_path):
+        from ms_access_mcp.application.versioning import VersioningUseCases
+
+        class EmptyAdapter(FakeVersioningAdapter):
+            def export_query_to_text(self, name: str) -> str:
+                return ""
+
+        uc = VersioningUseCases(
+            adapter=EmptyAdapter(), readonly=True, db_path=None, allowed_dirs=[tmp_path]
+        )
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        target = out_dir / "queries_Query1.txt"
+        target.write_bytes(b"earlier good bytes")
+        result = uc.export_object("query", "Query1", str(out_dir))
+
+        assert isinstance(result, Err)
+        assert "Query1" in result.message
+        assert target.read_bytes() == b"earlier good bytes"
+        assert list(out_dir.iterdir()) == [target]
+
+    def test_import_object_returning_false_is_error(self, tmp_path):
+        from ms_access_mcp.application.versioning import VersioningUseCases
+
+        class RefusingAdapter(FakeVersioningAdapter):
+            def import_query_from_text(self, name: str, text_data: str) -> bool:
+                return False
+
+        uc = VersioningUseCases(
+            adapter=RefusingAdapter(), readonly=False, db_path=None, allowed_dirs=[tmp_path]
+        )
+        file_path = tmp_path / "query.txt"
+        file_path.write_text("query code", encoding="utf-8")
+        result = uc.import_object("query", "Query1", str(file_path), confirm=True)
+
+        assert isinstance(result, Err)
+        assert "Query1" in result.message
+
+    def test_export_all_surfaces_failed_and_errors(self, tmp_path):
+        from ms_access_mcp.application.versioning import VersioningUseCases
+
+        class PartialAdapter(FakeVersioningAdapter):
+            def export_all_versioning(self, out_dir: str) -> ExportAllResult:
+                return ExportAllResult(
+                    success=True,
+                    exported={"forms": ["Form1"], "reports": [], "macros": [], "queries": [], "modules": []},
+                    output_dir=out_dir,
+                    file_count=1,
+                    failed={"forms": ["MissingForm"], "reports": [], "macros": [], "queries": [], "modules": []},
+                    errors=["forms/MissingForm: export failed"],
+                )
+
+        uc = VersioningUseCases(
+            adapter=PartialAdapter(), readonly=True, db_path=None, allowed_dirs=[tmp_path]
+        )
+        result = uc.export_all(str(tmp_path / "out"))
+
+        assert isinstance(result, Ok)
+        assert result.data["exported"]["forms"] == ["Form1"]
+        assert result.data["failed"]["forms"] == ["MissingForm"]
+        assert result.data["errors"] == ["forms/MissingForm: export failed"]
+
+
+class TestExportObjectReversibleFileNames:
+    def test_export_object_similar_query_names_do_not_collide(self, tmp_path):
+        from ms_access_mcp.application.versioning import VersioningUseCases
+
+        adapter = FakeVersioningAdapter()
+        adapter._queries = [
+            ObjectInfo(name="A_B", code="underscore query"),
+            ObjectInfo(name="A B", code="space query"),
+        ]
+        uc = VersioningUseCases(
+            adapter=adapter, readonly=True, db_path=None, allowed_dirs=[tmp_path]
+        )
+        out_dir = tmp_path / "out"
+        first = uc.export_object("query", "A_B", str(out_dir))
+        second = uc.export_object("query", "A B", str(out_dir))
+
+        assert isinstance(first, Ok)
+        assert isinstance(second, Ok)
+        first_path = Path(first.data["output_path"])
+        second_path = Path(second.data["output_path"])
+        assert first_path != second_path
+        assert first_path.name == "queries_A_B.txt"
+        assert second_path.name == "queries_A B.txt"
+        assert first_path.read_text(encoding="utf-8") == "underscore query"
+        assert second_path.read_text(encoding="utf-8") == "space query"

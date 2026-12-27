@@ -188,6 +188,45 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     A `DatabaseUseCases(backend="com")` caller gets an error for csv, json and
     `generate_sql` that names the backends that support them.
 
+## Versioning exports, imports and schema DDL
+
+The versioning tools keep a text copy of the database's forms, reports, macros,
+queries and standard VBA modules, and write table and relationship DDL.
+
+- `versioning_export_object` writes the real Access text for forms, reports,
+  macros, queries and standard modules. A missing name, an empty export or a
+  failed export returns an error and leaves any earlier exported file with the
+  same name untouched. The file is written to a temporary file in the same folder,
+  checked, then moved into place; no temporary file is left behind.
+- `versioning_export_all` writes the same files under `forms/`, `reports/`,
+  `macros/`, `queries/` and `modules/`. It lists every exported object in
+  `exported`, and reports failures in `failed` (the object names per kind) and
+  `errors` (one message per failure). Form and report code modules are not
+  exported as standard modules. Writing UTF-16 files with a BOM is unchanged.
+  All exports use the same temporary-file-then-replace write.
+- A listing failure while exporting an object tree or schema DDL returns an error
+  naming the kind that could not be listed and leaves earlier exported files
+  untouched. A database with no relationships is still a successful export with an
+  empty relationships file.
+- Exported object names use a reversible Windows-safe encoding: characters Windows
+  allows stay as they are, while forbidden characters and `%` become `%XX`, with
+  trailing dots or spaces and reserved device names handled too. `import_all` and
+  `compare` decode the names. Older exported file names without a valid `%XX`
+  sequence still import under the same name as before.
+- `versioning_export_schema_ddl` writes `schema/ddl_tables.sql` and
+  `schema/ddl_relationships.sql`. The result fields `ddl_tables` and
+  `ddl_relationships` hold those file paths, and `tables_exported` /
+  `relationships_exported` count what was written.
+- `versioning_import_all` restores an export tree into an empty database;
+  `versioning_compare` reports no new, missing or changed objects after that round
+  trip, normalizing only metadata Access regenerates on import (form/report
+  checksums and the duplicate `NoSaveCTIWhenDisabled` property line, and a query's
+  `PublishToWeb` marker).
+- `versioning_import_object` returns an error when Access cannot import the file.
+  A failed import leaves an existing object with that name as it was; replacing an
+  existing module's code is rolled back if the replacement fails.
+- The form and report text export/import tools use the same versioning path.
+
 ## MCP tool annotations
 
 Every tool publishes MCP `ToolAnnotations` in `tools/list` with all four hints
