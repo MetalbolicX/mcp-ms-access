@@ -4,78 +4,51 @@ All notable changes to `ms-access-mcp` are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses version numbers
 that follow the release tags.
 
-## [Unreleased]
+## [0.4.3] - 2026-12-29
+
+A bug-fix release. We called all 131 tools through the real MCP server and fixed the
+failures that could lose work. **If you use the `versioning_export_*` tools as a backup,
+update and export again:** earlier versions could write empty files, even over a good
+export, and report success.
 
 ### Fixed
 
-- Exporting an object with any of the versioning tools (or the form and report text
-  tools) now writes the real Access text for queries, forms, reports, macros and VBA
-  modules. Earlier builds used the wrong Access object types, so query, report and
-  macro exports could be empty.
-- An empty or failed export is now an error. It no longer replaces an existing
-  exported file with an empty one. All exports write to a temporary file in the same
-  folder, check it is complete, and only then replace the target file; no temporary
-  file is left behind. Exporting a name that does not exist is also an error.
-- A listing failure is now an error that names the table, relationship or object kind
-  that could not be listed, and leaves earlier exported files untouched. A database
-  with no relationships still exports successfully with an empty relationship file.
-- Exported object names now use one reversible Windows-safe file name encoding, so
-  names such as `A/B`, `A_B`, `A B`, `50% off?` and `CON` do not overwrite each other.
-  Older exported file names without a `%XX` sequence still import under the same name
-  as before.
-- `versioning_export_all` now lists every object of each kind and reports the ones it
-  could not export in new `failed` (per kind) and `errors` result fields. Form and
-  report code modules are no longer exported as standard modules, so importing an
-  export tree no longer fails on them.
-- `versioning_export_schema_ddl` now writes the tables and relationships of the
-  database to `schema/ddl_tables.sql` and `schema/ddl_relationships.sql`. Its
-  `ddl_tables` and `ddl_relationships` result fields hold those file paths, as before.
-- `versioning_import_all` restores what `versioning_export_all` wrote into an empty
-  database, and `versioning_compare` reports no differences after that round trip
-  without hiding real duplicate-line changes.
-- Importing an object that fails is now an error (`versioning_import_object`), and it
-  leaves any existing object with that name unchanged. Replacing a module's code is
-  also rolled back when the replacement fails.
-- If both the import and the rollback fail, the error now says the import failed, the
-  previous version could not be restored, and the object may be damaged. The old text
-  is saved to a file inside the allowed folders and its path is named in the error; if
-  no allowed folder is available, the error says the backup could not be saved.
-- Importing or exporting a report through the text tools now uses the same working
-  versioning path as `versioning_export_object` / `versioning_import_object`.
-- `create_table` now creates the requested primary key, including keys made of several
-  columns in the order given. Unknown key columns return a clear error and leave no
-  table behind. Tables without a key and AutoNumber tables keep their previous behavior.
-- `create_query` and `save_query` no longer report an error after creating a query. They
-  report success only when the query exists; invalid SQL or an
-  existing name stays an error and leaves existing queries unchanged.
-- A failure to list saved queries before `create_query` is now an error and creates
-  nothing. A listing failure after the query was created says the query may have been
-  created and could not be checked.
-- `maintenance_compact_repair` now works through the MCP server and the CLI. The
-  original is never opened by Access or DAO: it is copied to a uniquely named work file,
-  which is compacted to a second temporary file and checked (table row counts, linked
-  tables, saved queries and format version). Immediately before the atomic replace the
-  original is checked again for exclusive availability and the same content hash as when
-  it was copied; a database open elsewhere or changed meanwhile is refused and left
-  alone. Any failure removes both temporary files and their lock files and leaves the
-  original bytes untouched. A very small window remains between that last check and the
-  atomic replace. The existing backup, confirmation and allowed-folder checks are kept;
-  passwords, encryption, database properties, startup options, relationships, links,
-  forms and VBA are preserved. Encrypted compaction no longer forces an old format
-  version and refuses a changed header. `stats` reports `original_size` and
-  `compacted_size`. All three mode names use DAO's `CompactDatabase`, which rebuilds and
-  repairs in one pass (`RepairDatabase` is not supported by ACE DAO). The explicitly
-  chosen ODBC backend keeps its clear refusal.
-- `maintenance_repair_with_access_cli` now finds Access in the Click-to-Run
-  `root\Office16` folder under both Program Files folders and from the `msaccess.exe`
-  App Paths registry entry. It runs `msaccess.exe /compact` on a temporary copy so the
-  original is never changed, uses a new unique target file, and reports success only
-  when that target exists, is not empty and opens. A stale target from an earlier run is
-  never accepted, and on timeout only the process it started is ended.
-- `get_system_tables`, `extract_schema` and `get_migration_status` now return their data
-  through the MCP server instead of failing with "not JSON serializable". Dates are
-  returned as ISO 8601 text, and the schema returned by `extract_schema` can be passed
-  as-is to `upload_schema` and `transfer_data`.
+**Exporting and importing Access objects**
+
+- Queries, reports and macros are now exported with their real content.
+- A failed or empty export is an error and keeps the earlier file. So is exporting an
+  object that does not exist.
+- `versioning_export_all` lists what it could not export in two new fields, `failed` and
+  `errors`. It no longer exports form and report code as separate modules, which made
+  importing them fail.
+- `versioning_import_all` restores a full export into an empty database, and
+  `versioning_compare` then reports no differences.
+- `versioning_export_schema_ddl` writes the tables and relationships. It wrote none before.
+- A failed import is an error and puts the previous object back. If that fails too, the
+  error says so and names the file where the old content was saved.
+
+**Compact and repair**
+
+- `maintenance_compact_repair` works. It compacts and checks a copy, and replaces your
+  database only if nobody has it open and it has not changed meanwhile. Any failure
+  leaves the original as it was. Passwords and encryption are kept. Access repairs while
+  it compacts, so all three modes do the same.
+- `maintenance_repair_with_access_cli` finds current Office installations. It never
+  changes the original, and reports success only if the repaired copy opens.
+
+**Tables, queries and migration**
+
+- `create_table` creates the primary key you ask for, also on several columns.
+- `create_query` and `save_query` no longer report an error for a query they created.
+- `get_system_tables`, `extract_schema` and `get_migration_status` return their data
+  instead of failing.
+
+### Changed
+
+- Exported files keep spaces and accents in object names, and write characters that
+  Windows does not allow as `%XX`. `A/B`, `A_B` and `A B` no longer overwrite each other.
+  Files from `versioning_export_object` can therefore have a new name: the query `A B`
+  is now `queries_A B.txt`, not `queries_A_B.txt`.
 
 ### Known issues
 
