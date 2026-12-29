@@ -54,6 +54,65 @@ class TestToMcpResult:
         out = to_mcp_result(result)
         assert out.is_error is True
 
+    def test_dataclass_data_is_serialized_as_plain_json(self):
+        from ms_access_mcp.models import FieldInfo, TableInfo
+
+        envelope = {
+            "success": True,
+            "data": [TableInfo(name="MSysObjects", fields=[FieldInfo(name="Id", type="Long Integer")])],
+            "rowcount": 1,
+        }
+        out = to_mcp_result(envelope)
+        parsed = json.loads(_text(out))
+        assert out.is_error is False
+        assert parsed["data"][0]["name"] == "MSysObjects"
+        assert parsed["data"][0]["fields"][0]["name"] == "Id"
+        assert out.structured_content == parsed
+
+    def test_datetime_and_date_data_become_iso_text(self):
+        from datetime import date, datetime
+
+        envelope = {
+            "success": True,
+            "data": {
+                "started_at": datetime(2024, 1, 2, 3, 4, 5),
+                "day": date(2024, 1, 2),
+            },
+            "rowcount": 1,
+        }
+        out = to_mcp_result(envelope)
+        parsed = json.loads(_text(out))
+        assert parsed["data"] == {
+            "started_at": "2024-01-02T03:04:05",
+            "day": "2024-01-02",
+        }
+        assert out.structured_content == parsed
+
+    def test_pydantic_schema_is_serialized_and_revalidates_unchanged(self):
+        from ms_access_mcp.models import ColumnSchema, TableSchema
+        from ms_access_mcp.models.migration import ExtractedSchema
+
+        schema = ExtractedSchema(
+            source="test.accdb",
+            tables=[
+                TableSchema(
+                    name="Shippers",
+                    columns=[ColumnSchema(name="ShipperID", source_type="Long Integer")],
+                    primary_key=["ShipperID"],
+                    foreign_keys=[],
+                    indexes=[],
+                )
+            ],
+        )
+        out = to_mcp_result({"success": True, "data": schema, "rowcount": 0})
+        parsed = json.loads(_text(out))
+        data = parsed["data"]
+        assert data["source"] == "test.accdb"
+        assert data["tables"][0]["name"] == "Shippers"
+        assert isinstance(data["extracted_at"], str)
+        assert ExtractedSchema.model_validate(data).source == "test.accdb"
+        assert out.structured_content == parsed
+
 
 class TestToolNames:
     """All verbatim oracle names are present."""

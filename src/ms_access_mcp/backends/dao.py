@@ -151,6 +151,18 @@ def _find(db: Any, collection: str, name: str) -> Any:
         return None
 
 
+def _find_querydef(db: Any, name: str) -> Any:
+    """Find an existing query by name without creating one as a side effect."""
+    want = name.casefold()
+    try:
+        for qdef in db.QueryDefs:
+            if str(qdef.Name).casefold() == want:
+                return qdef
+    except Exception:
+        pass
+    return None
+
+
 class LinkLoginRequiredError(Exception):
     """A linked table or pass-through query would make the driver wait for a login."""
 
@@ -381,8 +393,18 @@ class DaoAdapter:
         def _do() -> dict:
             try:
                 db = self._dispatcher.current_db
-                qdef = db.CreateQueryDef(name, sql)
-                db.QueryDefs.Append(qdef)
+                if _find_querydef(db, name) is not None:
+                    return {"success": False, "error": f"Query '{name}' already exists"}
+                # A named DAO CreateQueryDef appends the query itself; calling
+                # QueryDefs.Append afterwards raises "Invalid operation".
+                db.CreateQueryDef(name, sql)
+                # The stored SQL is not compared with the request: Access rewrites
+                # valid SQL (aliases, joins, parameters) and rejects invalid SQL itself.
+                if _find_querydef(db, name) is None:
+                    return {
+                        "success": False,
+                        "error": f"Query '{name}' was not created",
+                    }
                 return {"success": True}
             except Exception as e:
                 return {"success": False, "error": _strip_password(str(e))}
@@ -822,7 +844,9 @@ class DaoAdapter:
     # Table/index DDL
     # -------------------------------------------------------------------------- #
 
-    def create_table(self, table_name: str, columns: list[dict]) -> dict:
+    def create_table(
+        self, table_name: str, columns: list[dict], primary_key: list[str] | None = None
+    ) -> dict:
         """Create a new table via DAO Execute with Jet DDL."""
         if not self._dispatcher.is_connected():
             return {"success": False, "error": "Not connected"}
@@ -830,28 +854,60 @@ class DaoAdapter:
         def _do() -> dict:
             try:
                 db = self._dispatcher.current_db
+                by_casefold = {str(col["name"]).casefold(): str(col["name"]) for col in columns}
+                key_cols: list[str] = []
+                if primary_key:
+                    for requested in primary_key:
+                        actual = by_casefold.get(str(requested).casefold())
+                        if actual is None:
+                            return {
+                                "success": False,
+                                "error": f"Primary key column not found: {requested}",
+                            }
+                        if actual in key_cols:
+                            return {
+                                "success": False,
+                                "error": f"Duplicate primary key column: {requested}",
+                            }
+                        key_cols.append(actual)
+                else:
+                    flagged = [
+                        str(col["name"])
+                        for col in columns
+                        if col.get("primary_key", False)
+                    ]
+                    if flagged:
+                        key_cols = flagged
+                    else:
+                        auto_cols = [
+                            str(col["name"])
+                            for col in columns
+                            if col.get("is_autoincrement", False)
+                        ]
+                        if auto_cols:
+                            key_cols = [auto_cols[-1]]
+
+                key_casefold = {name.casefold() for name in key_cols}
                 col_defs: list[str] = []
-                pk_col: str | None = None
                 for col in columns:
                     col_name = col["name"]
                     col_type = col.get("type", "Text")
                     col_size = col.get("size", 255)
                     required = col.get("required", False)
                     is_autoincrement = col.get("is_autoincrement", False)
-                    is_pk = col.get("primary_key", False)
+                    is_pk = str(col_name).casefold() in key_casefold
 
                     type_sql = _access_sql_type(col_type, col_size)
                     col_def = f"[{col_name}] {type_sql}"
                     if is_autoincrement or is_pk:
                         col_def += " NOT NULL"
-                        if is_autoincrement:
-                            pk_col = col_name
                     elif required:
                         col_def += " NOT NULL"
                     col_defs.append(col_def)
 
-                if pk_col:
-                    col_defs.append(f"PRIMARY KEY ([{pk_col}])")
+                if key_cols:
+                    keys = ", ".join(f"[{name}]" for name in key_cols)
+                    col_defs.append(f"PRIMARY KEY ({keys})")
 
                 sql = f"CREATE TABLE [{table_name}] ({', '.join(col_defs)})"
                 db.Execute(sql, DAO_DB_FAIL_ON_ERROR)

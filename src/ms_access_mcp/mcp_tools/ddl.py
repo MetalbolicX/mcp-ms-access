@@ -85,12 +85,24 @@ def _new_db(readonly: bool = True) -> DatabaseUseCases:
 
 
 def create_table(path: str, params: dict[str, Any] | None = None, confirm: bool = False) -> CallToolResult:
-    """Create a new table in the database."""
+    """Create a new table in the database.
+
+    Args:
+        params: Table definition. ``columns`` is a list of column dicts (or a
+            name/type mapping); ``primary_key`` is an optional ordered list of
+            column names. Column dicts may also set ``primary_key: true``.
+    """
     p = params or {}
     table = p.get("table", "")
     columns = p.get("columns", {})
+    primary_key = p.get("primary_key")
     uc = _new_db(readonly=False)
-    result = uc.create_table(table_name=table, columns=columns, confirm=confirm)
+    result = uc.create_table(
+        table_name=table,
+        columns=columns,
+        confirm=confirm,
+        primary_key=primary_key,
+    )
     return to_mcp_result(_result_to_dict(result))
 
 

@@ -790,6 +790,7 @@ class DatabaseUseCases:
         columns: dict[str, str] | list[dict[str, Any]],
         connection_name: str = "default",
         confirm: bool = False,
+        primary_key: list[str] | None = None,
     ) -> Result:
         """Create a new table.
 
@@ -798,6 +799,7 @@ class DatabaseUseCases:
             columns: Dict of column_name -> sql_type (e.g. {"id": "INT", "name": "TEXT"})
             connection_name: Connection to use
             confirm: Must be True to execute
+            primary_key: Optional ordered column names for the primary key
 
         Returns:
             Ok on success, or Err
@@ -823,7 +825,24 @@ class DatabaseUseCases:
                     else:
                         adapter_column.pop("sql_type", None)
                     adapter_columns.append(adapter_column)
-            result = adapter.create_table(table_name, adapter_columns)
+
+            requested_key: list[str] = []
+            if primary_key is not None:
+                if isinstance(primary_key, str) or not isinstance(primary_key, (list, tuple)):
+                    return _err("primary_key must be a list of column names")
+                by_casefold = {str(col["name"]).casefold(): str(col["name"]) for col in adapter_columns}
+                for requested in primary_key:
+                    actual = by_casefold.get(str(requested).casefold())
+                    if actual is None:
+                        return _err(f"Primary key column not found: {requested}")
+                    if actual in requested_key:
+                        return _err(f"Duplicate primary key column: {requested}")
+                    requested_key.append(actual)
+
+            if requested_key:
+                result = adapter.create_table(table_name, adapter_columns, primary_key=requested_key)
+            else:
+                result = adapter.create_table(table_name, adapter_columns)
             if failed := _write_failed(result):
                 return _err(failed)
             return _ok(rowcount=1)

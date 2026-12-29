@@ -1274,3 +1274,155 @@ class TestListingFailures:
         monkeypatch.setattr(SchemaInspector, "get_relationships", fail_rels)
         with pytest.raises(RuntimeError, match="relationships failed"):
             adapter._schema_ddl_relationships()
+
+
+class TestImportDoubleFailure:
+    """A failed import whose rollback also fails must name the damage and save the old text."""
+
+    def _text_double_failure(self, monkeypatch, tmp_path):
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
+        state = ["OLD FORM TEXT"]
+
+        def fake_save(kind, name):
+            return state[0]
+
+        load_calls: list[tuple[int, str, str]] = []
+
+        def fake_load(kind, name, path):
+            if len(load_calls) == 0:
+                state[0] = "DAMAGED TEXT"
+            load_calls.append((kind, name, path))
+            raise RuntimeError("Access rejected the import")
+
+        monkeypatch.setattr(backend, "_save_as_text", fake_save)
+        dispatcher.access_app.LoadFromText = fake_load
+        return backend, tmp_path
+
+    def test_load_from_text_double_failure_names_backup_and_damage(self, monkeypatch, tmp_path):
+        backend, allowed = self._text_double_failure(monkeypatch, tmp_path)
+
+        with pytest.raises(Exception) as excinfo:
+            backend.import_query_from_text("OddQuery", "new text")
+
+        message = str(excinfo.value)
+        assert "import failed" in message.lower(), message
+        assert "previous version could not be restored" in message.lower(), message
+        assert "object may be damaged" in message.lower(), message
+        files = [path for path in allowed.iterdir() if path.is_file()]
+        assert len(files) == 1, files
+        assert files[0].read_text(encoding="utf-8") == "OLD FORM TEXT"
+        assert str(files[0]) in message
+
+    def test_load_from_text_double_failure_without_allowed_place_says_backup_not_saved(
+        self, monkeypatch, tmp_path
+    ):
+        backend, allowed = self._text_double_failure(monkeypatch, tmp_path)
+        monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", "")
+
+        with pytest.raises(Exception) as excinfo:
+            backend.import_query_from_text("OddQuery", "new text")
+
+        message = str(excinfo.value)
+        assert "previous version could not be restored" in message.lower(), message
+        assert "object may be damaged" in message.lower(), message
+        assert "backup could not be saved" in message.lower(), message
+        assert [path for path in allowed.iterdir() if path.is_file()] == []
+
+    def test_successful_restore_still_returns_false_and_saves_no_backup(
+        self, monkeypatch, tmp_path
+    ):
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
+        state = ["OLD FORM TEXT"]
+
+        def fake_save(kind, name):
+            return state[0]
+
+        calls = []
+
+        def fake_load(kind, name, path):
+            calls.append(path)
+            if len(calls) == 1:
+                state[0] = "DAMAGED TEXT"
+                raise RuntimeError("Access rejected the import")
+            state[0] = "OLD FORM TEXT"
+
+        monkeypatch.setattr(backend, "_save_as_text", fake_save)
+        dispatcher.access_app.LoadFromText = fake_load
+
+        assert backend.import_query_from_text("OddQuery", "new text") is False
+        assert len(calls) == 2
+        assert [path for path in tmp_path.iterdir() if path.is_file()] == []
+
+    def test_module_double_failure_saves_old_code_and_names_damage(
+        self, monkeypatch, tmp_path
+    ):
+        dispatcher = FakeDispatcher(started=True)
+        backend = VersioningBackend(dispatcher)
+        monkeypatch.setenv("ACCESS_MCP_ALLOWED_DIRS", str(tmp_path))
+        calls: list[str] = []
+
+        class FakeCodeModule:
+            def __init__(self) -> None:
+                self.lines = "Old module code"
+
+            @property
+            def CountOfLines(self) -> int:
+                return 1 if self.lines else 0
+
+            def Lines(self, start: int, count: int) -> str:
+                return self.lines
+
+            def DeleteLines(self, start: int, count: int) -> None:
+                self.lines = ""
+
+            def AddFromString(self, code: str) -> None:
+                calls.append(code)
+                if len(calls) <= 2:
+                    raise RuntimeError("module write rejected")
+                self.lines = code
+
+        comp = MagicMock()
+        comp.Name = "modExisting"
+        comp.Type = 1
+        comp.CodeModule = FakeCodeModule()
+
+        class Components:
+            Count = 1
+
+            def __call__(self, index: int):
+                return comp
+
+            def __getitem__(self, index: int):
+                return comp
+
+        class Project:
+            VBComponents = Components()
+
+        class Projects:
+            Count = 1
+
+            def __call__(self, index: int):
+                return Project()
+
+            def __getitem__(self, index: int):
+                return Project()
+
+        vbe = MagicMock()
+        vbe.VBProjects = Projects()
+        dispatcher.access_app.VBE = vbe
+
+        with pytest.raises(Exception) as excinfo:
+            backend.import_module_from_text("modExisting", "New code")
+
+        message = str(excinfo.value)
+        assert "import failed" in message.lower(), message
+        assert "previous version could not be restored" in message.lower(), message
+        assert "object may be damaged" in message.lower(), message
+        files = [path for path in tmp_path.iterdir() if path.is_file()]
+        assert len(files) == 1, files
+        assert files[0].read_text(encoding="utf-8") == "Old module code"
+        assert str(files[0]) in message

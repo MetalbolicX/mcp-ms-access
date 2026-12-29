@@ -91,6 +91,13 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
             return _err(f"unknown object kind: {kind}")
         return entry
 
+    def _sync_backup_dirs(self) -> None:
+        """Give the backend this use case's allowed folders for failure backups."""
+        backend = getattr(self._adapter, "_versioning", self._adapter)
+        setter = getattr(backend, "set_allowed_dirs", None)
+        if callable(setter):
+            setter(self._allowed_dirs)
+
     def export_object(self, kind: str, name: str, out_dir: str) -> Result:
         if not is_path_allowed(out_dir, self._allowed_dirs, must_exist=False):
             return _err(f"Output directory not allowed: {out_dir}")
@@ -171,6 +178,7 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
             else:
                 text_data = raw.decode("utf-8", errors="replace")
 
+            self._sync_backup_dirs()
             ok = getattr(self._adapter, import_method)(name, text_data)
             if not ok:
                 return _err(f"Import of {kind} '{name}' failed")
@@ -190,6 +198,7 @@ class VersioningUseCases(AdapterLifecycle[VersioningAdapterProtocol]):
         assert self._adapter is not None  # noqa: S101 - _ensure_adapter establishes the application invariant
 
         try:
+            self._sync_backup_dirs()
             result = self._adapter.import_all_versioning(input_dir)
             if not result.success:
                 return _err(result.error or "import-all failed")

@@ -16,9 +16,14 @@ from ..models import (
     ObjectTextRef,
     SchemaDdlResult,
 )
+from ..safety import allowed_dirs_from_env, is_path_allowed
 from .protocols import VersioningDispatcherProtocol
 
 MODULE_EXT = ".bas"
+
+
+class VersioningRestoreError(RuntimeError):
+    """Raised when an import failed and the previous object could not be restored."""
 
 _ILLEGAL_WINDOWS_FILENAME_CHARS = frozenset('<>:"/\\|?*')
 _RESERVED_WINDOWS_DEVICE_NAMES = frozenset(
@@ -99,9 +104,12 @@ class VersioningBackend:
     Disconnected state (dispatcher not started) returns empty/error sentinels.
     """
 
-    def __init__(self, dispatcher: VersioningDispatcherProtocol) -> None:
+    def __init__(
+        self, dispatcher: VersioningDispatcherProtocol, allowed_dirs: list[Path] | None = None
+    ) -> None:
         """Initialize versioning operations with a dispatcher."""
         self._dispatcher = dispatcher
+        self._allowed_dirs = allowed_dirs
 
     # ------------------------------------------------------------------ #
     # Object-kind constants (Access AcObjectType)
@@ -135,6 +143,71 @@ class VersioningBackend:
 
     def _check_connected(self) -> bool:
         return self._dispatcher._started
+
+    def set_allowed_dirs(self, allowed_dirs: list[Path] | None) -> None:
+        """Set the allowed folders used when saving a restore-failure backup."""
+        self._allowed_dirs = allowed_dirs
+
+    @staticmethod
+    def _kind_label(kind: int) -> str:
+        return {
+            VersioningBackend._AC_QUERY: "query",
+            VersioningBackend._AC_FORM: "form",
+            VersioningBackend._AC_REPORT: "report",
+            VersioningBackend._AC_MACRO: "macro",
+            VersioningBackend._AC_MODULE: "module",
+        }.get(kind, "object")
+
+    def _save_restore_backup(self, kind: str, name: str, content: str) -> str | None:
+        """Save old object text inside an allowed directory, or return None."""
+        dirs = [Path(path) for path in (self._allowed_dirs if self._allowed_dirs is not None else allowed_dirs_from_env())]
+        if not dirs:
+            return None
+        safe = encode_filename_component(name)[:80]
+        for allowed in dirs:
+            root = allowed
+            if not root.is_dir():
+                continue
+            raw_path: str | None = None
+            try:
+                fd, raw_path = tempfile.mkstemp(
+                    prefix=f"versioning_backup_{kind}_{safe}_", suffix=".txt", dir=str(root)
+                )
+                os.close(fd)
+                candidate = Path(raw_path)
+                if not is_path_allowed(candidate, dirs, must_exist=False):
+                    candidate.unlink(missing_ok=True)
+                    raw_path = None
+                    continue
+                candidate.write_text(content, encoding="utf-8")
+                return str(candidate)
+            except Exception:
+                if raw_path:
+                    try:
+                        Path(raw_path).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                continue
+        return None
+
+    def _restore_failure_error(
+        self,
+        kind: str,
+        name: str,
+        backup: str,
+        import_error: BaseException,
+        restore_error: BaseException,
+    ) -> VersioningRestoreError:
+        backup_path = self._save_restore_backup(kind, name, backup)
+        if backup_path:
+            backup_note = f"the old content was saved to {backup_path}"
+        else:
+            backup_note = "the backup could not be saved"
+        return VersioningRestoreError(
+            f"Import failed for {kind} '{name}': import failed ({import_error}); "
+            f"the previous version could not be restored ({restore_error}), "
+            f"so the object may be damaged; {backup_note}."
+        )
 
     # ------------------------------------------------------------------ #
     # Internal SaveAsText / LoadFromText helpers
@@ -173,7 +246,8 @@ class VersioningBackend:
         """Import an Access object from text via LoadFromText.
 
         Writes UTF-16-LE BOM + content to a temp file, calls LoadFromText on the STA thread.
-        Returns True on success, False on failure.
+        Returns True on success, False on failure. If the failure cannot be rolled back,
+        raises VersioningRestoreError carrying the saved old text path.
         """
         temp_path: str | None = None
         backup = self._save_as_text(kind, name) if self._check_connected() else ""
@@ -189,7 +263,7 @@ class VersioningBackend:
 
             self._dispatcher.call(_do)
             return True
-        except Exception:
+        except Exception as import_error:
             if backup and self._save_as_text(kind, name) != backup:
                 restore_path: str | None = None
                 try:
@@ -201,8 +275,10 @@ class VersioningBackend:
                     self._dispatcher.call(
                         lambda: self._dispatcher.access_app.LoadFromText(kind, name, restore_path)
                     )
-                except Exception:
-                    pass
+                except Exception as restore_error:
+                    raise self._restore_failure_error(
+                        self._kind_label(kind), name, backup, import_error, restore_error
+                    ) from restore_error
                 finally:
                     if restore_path:
                         try:
@@ -338,23 +414,32 @@ class VersioningBackend:
                             cm.DeleteLines(1, old_count)
                         cm.AddFromString(code)
                         return True
-                    except Exception:
+                    except Exception as import_error:
                         if old_code:
                             try:
                                 restore_count = cm.CountOfLines
                                 if restore_count > 0:
                                     cm.DeleteLines(1, restore_count)
                                 cm.AddFromString(old_code)
-                            except Exception:
-                                pass
+                            except Exception as restore_error:
+                                kind_label = "module"
+                                raise self._restore_failure_error(
+                                    kind_label, module_name, old_code, import_error, restore_error
+                                ) from restore_error
                         return False
+                except VersioningRestoreError:
+                    raise
                 except Exception:
                     return False
+            except VersioningRestoreError:
+                raise
             except Exception:
                 return False
 
         try:
             return self._dispatcher.call(_do)
+        except VersioningRestoreError:
+            raise
         except Exception:
             return False
 

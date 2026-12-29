@@ -135,6 +135,62 @@ def _check_queries_created(ctx: Any, result: dict[str, Any]) -> None:
     assert "McpTestQuery" in names and "McpSavedQuery" in names, names
 
 
+def _tool_success_data(ctx: Any, tool: str, arguments: dict[str, Any]) -> Any:
+    result = ctx.runner.call_tool(tool, arguments, 60.0)
+    payload = result.structured_content
+    assert isinstance(payload, dict) and payload.get("success") is True, (tool, payload)
+    return payload["data"]
+
+
+def _check_query_exists(name: str, sql_part: str) -> Callable[[Any, dict[str, Any]], None]:
+    def check(ctx: Any, result: dict[str, Any]) -> None:
+        queries = _tool_success_data(ctx, "get_queries", {"path": str(ctx.paths["main"])})
+        by_name = {item["name"]: item["sql"] for item in queries}
+        assert name in by_name, by_name
+        assert sql_part in by_name[name], by_name[name]
+
+    return check
+
+
+def _check_table_primary_key(table: str, columns: list[str]) -> Callable[[Any, dict[str, Any]], None]:
+    def check(ctx: Any, result: dict[str, Any]) -> None:
+        indexes = _tool_success_data(
+            ctx, "get_indexes", {"path": str(ctx.paths["main"]), "table": table}
+        )
+        primary = [item["columns"] for item in indexes if item.get("is_primary")]
+        assert primary == [columns], primary
+
+    return check
+
+
+def _check_relationship_exists(name: str) -> Callable[[Any, dict[str, Any]], None]:
+    def check(ctx: Any, result: dict[str, Any]) -> None:
+        relationships = _tool_success_data(
+            ctx, "get_relationships", {"path": str(ctx.paths["main"])}
+        )
+        assert name in [item["name"] for item in relationships], relationships
+
+    return check
+
+
+def _check_system_tables(ctx: Any, result: dict[str, Any]) -> None:
+    data = result["data"]
+    assert isinstance(data, list) and data, data
+    assert all(isinstance(item, dict) for item in data), data
+    names = [item.get("name", "") for item in data]
+    assert any(name.startswith("MSys") for name in names), names
+
+
+def _check_extract_schema(ctx: Any, result: dict[str, Any]) -> None:
+    from datetime import datetime
+
+    data = result["data"]
+    assert data["source"] == str(ctx.paths["main"]), data
+    assert isinstance(data["tables"], list) and data["tables"], data
+    assert isinstance(data["extracted_at"], str), data
+    datetime.fromisoformat(data["extracted_at"])
+
+
 def _check_count_rows(ctx: Any, result: dict[str, Any]) -> None:
     assert result["data"] == [{"n": 6}], result
 
@@ -199,10 +255,15 @@ def _check_transfer_data(ctx: Any, result: dict[str, Any]) -> None:
 
 
 def _check_migration_status(ctx: Any, result: dict[str, Any]) -> None:
+    from datetime import datetime
+
     data = result["data"]
     expected_id = ctx.results["transfer_data"]["data"]["job_id"]
     assert data["id"] == expected_id, data
     assert data["status"] == "completed", data
+    for key in ("started_at", "completed_at"):
+        assert isinstance(data[key], str), data
+        datetime.fromisoformat(data[key])
 
 
 def _check_backup(ctx: Any, result: dict[str, Any]) -> None:
@@ -573,10 +634,7 @@ CASES: dict[str, Case] = {
             "sql": "SELECT [CustomerID] FROM [Customers]",
             "confirm": True,
         },
-        xfail_reason=(
-            "create_query: (-2147352567, 'Exception occurred.', (0, 'DAO.QueryDefs', "
-            "'Invalid operation.', 'jeterr40.chm', 5003219, -2146825069), None)"
-        ),
+        check=_check_query_exists("McpTestQuery", "CustomerID"),
     ),
     "save_query": Case(
         {
@@ -585,10 +643,7 @@ CASES: dict[str, Case] = {
             "sql": "SELECT * FROM [Orders]",
             "confirm": True,
         },
-        xfail_reason=(
-            "save_query: (-2147352567, 'Exception occurred.', (0, 'DAO.QueryDefs', "
-            "'Invalid operation.', 'jeterr40.chm', 5003219, -2146825069), None)"
-        ),
+        check=_check_query_exists("McpSavedQuery", "Orders"),
     ),
     "get_queries": Case({"path": PathRef("main")}, check=_check_queries_created),
     "set_query_sql": Case(
@@ -617,7 +672,8 @@ CASES: dict[str, Case] = {
                 ],
             },
             "confirm": True,
-        }
+        },
+        check=_check_table_primary_key("McpTestTable", ["id"]),
     ),
     "alter_table": Case(
         {
@@ -699,12 +755,7 @@ CASES: dict[str, Case] = {
             },
             "confirm": True,
         },
-        xfail_reason=(
-            "create_relationship: (-2147352567, 'Exception occurred.', (0, 'DAO.Relations', "
-            "'No unique index found for the referenced field of the primary table.', "
-            "'jeterr40.chm', 5003609, -2146824679), None) "
-            "(create_table ignores primary_key=True unless is_autoincrement is also set at dao.py:848)"
-        ),
+        check=_check_relationship_exists("McpTestRel"),
     ),
     "delete_relationship": Case(
         {"path": PathRef("main"), "params": {"name": "CustomersOrders"}, "confirm": True}
@@ -737,7 +788,7 @@ CASES: dict[str, Case] = {
     ),
     "get_system_tables": Case(
         {"path": PathRef("main")},
-        xfail_reason="get_system_tables: TypeError: Object of type TableInfo is not JSON serializable",
+        check=_check_system_tables,
     ),
     "get_database_properties": Case(
         {"path": PathRef("main")},
@@ -811,7 +862,7 @@ CASES: dict[str, Case] = {
     ),
     "extract_schema": Case(
         {"path": PathRef("main"), "params": {"target_type": "sqlite"}},
-        xfail_reason="extract_schema: TypeError: Object of type ExtractedSchema is not JSON serializable",
+        check=_check_extract_schema,
     ),
     "upload_schema": Case(_upload_schema_args, check=_check_upload_schema),
     "transfer_data": Case(_transfer_data_args, check=_check_transfer_data),
@@ -821,7 +872,6 @@ CASES: dict[str, Case] = {
             "params": {"job_id": ResultRef("transfer_data", ("data", "job_id"))},
         },
         check=_check_migration_status,
-        xfail_reason="get_migration_status: TypeError: Object of type datetime is not JSON serializable",
     ),
     # --- maintenance file/registry/diagnostic tools (no shared Access) -----
     "maintenance_backup": Case(

@@ -445,7 +445,9 @@ class OdbcAdapter:
     # Schema write operations (not supported via ODBC for Access)
     # ------------------------------------------------------------------ #
 
-    def create_table(self, table_name: str, columns: list[dict]) -> dict:
+    def create_table(
+        self, table_name: str, columns: list[dict], primary_key: list[str] | None = None
+    ) -> dict:
         """Reject table creation because ODBC does not support Access DDL here."""
         msg = (
             "ODBC backend does not support CREATE TABLE. "

@@ -36,8 +36,22 @@ that follow the release tags.
 - Importing an object that fails is now an error (`versioning_import_object`), and it
   leaves any existing object with that name unchanged. Replacing a module's code is
   also rolled back when the replacement fails.
+- If both the import and the rollback fail, the error now says the import failed, the
+  previous version could not be restored, and the object may be damaged. The old text
+  is saved to a file inside the allowed folders and its path is named in the error; if
+  no allowed folder is available, the error says the backup could not be saved.
 - Importing or exporting a report through the text tools now uses the same working
   versioning path as `versioning_export_object` / `versioning_import_object`.
+- `create_table` now creates the requested primary key, including keys made of several
+  columns in the order given. Unknown key columns return a clear error and leave no
+  table behind. Tables without a key and AutoNumber tables keep their previous behavior.
+- `create_query` and `save_query` no longer report an error after creating a query. They
+  report success only when the query exists; invalid SQL or an
+  existing name stays an error and leaves existing queries unchanged.
+- `get_system_tables`, `extract_schema` and `get_migration_status` now return their data
+  through the MCP server instead of failing with "not JSON serializable". Dates are
+  returned as ISO 8601 text, and the schema returned by `extract_schema` can be passed
+  as-is to `upload_schema` and `transfer_data`.
 
 ## [0.4.2] - 2026-12-25
 

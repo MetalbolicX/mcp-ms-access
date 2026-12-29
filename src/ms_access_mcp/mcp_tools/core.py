@@ -10,13 +10,16 @@ The 21 core tools are split into:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
+from datetime import date, datetime
 from functools import wraps
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
+from pydantic import BaseModel
 
 from ..application.database import DatabaseUseCases, Err, Ok
 from ..safety import allowed_dirs_from_env
@@ -38,6 +41,22 @@ __all__ = [
 # =============================================================================
 
 
+def _json_default(value: Any) -> Any:
+    """Serialize model objects the shared JSON boundary receives (S2/S7).
+
+    Dates become ISO 8601 text, dataclasses become their field mapping and
+    pydantic models become their JSON-mode dump. Plain JSON values never reach
+    this helper, so their serialized text stays byte-identical.
+    """
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def to_mcp_result(result: dict[str, Any]) -> CallToolResult:
     """Convert a use-case result dict to an MCP ``CallToolResult``.
 
@@ -57,7 +76,7 @@ def to_mcp_result(result: dict[str, Any]) -> CallToolResult:
         ``is_error`` flag and the envelope as ``structuredContent``, ready to be
         returned from a tool function.
     """
-    payload = json.dumps(result)
+    payload = json.dumps(result, default=_json_default)
     return CallToolResult(
         content=[TextContent(type="text", text=payload)],
         # Parsed from the serialized text, not the caller's dict: an independent copy that
@@ -459,7 +478,10 @@ def save_query(
                 n = q.get("name")
                 if n:
                     query_names.append(n)
-    if name in query_names:
+    existing_name = next(
+        (n for n in query_names if n.casefold() == name.casefold()), None
+    )
+    if existing_name is not None:
         if not overwrite:
             return to_mcp_result(
                 {
@@ -467,7 +489,7 @@ def save_query(
                     "error": f"Query '{name}' already exists. Use overwrite=True to update.",
                 }
             )
-        result = db.set_query_sql(name, sql, confirm=confirm)
+        result = db.set_query_sql(existing_name, sql, confirm=confirm)
         dict_result = _result_to_dict(result)
         dict_result["action"] = "updated"
         return to_mcp_result(dict_result)

@@ -167,6 +167,8 @@ class TestOdbcAdapterDdlRaises:
         adapter = OdbcAdapter("test.accdb")
         with pytest.raises(BackendCapabilityMismatchError):
             adapter.create_table("NewTable", [])
+        with pytest.raises(BackendCapabilityMismatchError, match="does not support CREATE TABLE"):
+            adapter.create_table("NewTable", [], primary_key=["id"])
 
     def test_delete_table_raises(self):
         adapter = OdbcAdapter("test.accdb")

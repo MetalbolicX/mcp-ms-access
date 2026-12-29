@@ -209,6 +209,9 @@ class FakeQueryDefs:
             raise FakeComError(f"QueryDef '{name}' not found")
         self._qdefs.pop(name)
 
+    def __iter__(self):
+        return iter(self._qdefs.values())
+
 
 class FakeDb:
     """Fake DAO Database: records Execute SQL, scripts COM failures."""
@@ -247,7 +250,9 @@ class FakeDb:
         return self.last_recordset
 
     def CreateQueryDef(self, name: str, sql: str) -> FakeQueryDef:
-        return FakeQueryDef(name, sql)
+        qdef = FakeQueryDef(name, sql)
+        self.query_defs.Append(qdef)
+        return qdef
 
     @property
     def QueryDefs(self) -> FakeQueryDefs:
@@ -751,6 +756,57 @@ class TestDdl:
         assert result["success"] is False
         assert "DAO Execute failed" in result["error"]
 
+    def test_create_table_multi_column_primary_key_keeps_requested_order(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        result = adapter.create_table(
+            "multi_tbl",
+            [
+                {"name": "first", "type": "Long Integer", "primary_key": True},
+                {"name": "middle", "type": "Text", "size": 20},
+                {"name": "last", "type": "Long Integer", "primary_key": True},
+            ],
+        )
+
+        assert result == {"success": True}
+        assert dispatcher.db.executed == [
+            "CREATE TABLE [multi_tbl] ([first] INTEGER NOT NULL, [middle] VARCHAR(20), "
+            "[last] INTEGER NOT NULL, PRIMARY KEY ([first], [last]))"
+        ]
+
+    def test_create_table_table_level_primary_key_list_and_unknown_column(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        result = adapter.create_table(
+            "list_tbl",
+            [
+                {"name": "alpha", "type": "Long Integer"},
+                {"name": "beta", "type": "Long Integer"},
+            ],
+            primary_key=["beta", "alpha"],
+        )
+        assert result == {"success": True}
+        assert dispatcher.db.executed == [
+            "CREATE TABLE [list_tbl] ([alpha] INTEGER NOT NULL, [beta] INTEGER NOT NULL, "
+            "PRIMARY KEY ([beta], [alpha]))"
+        ]
+
+        dispatcher.db.executed.clear()
+        bad = adapter.create_table(
+            "bad_tbl", [{"name": "alpha", "type": "Long Integer"}], primary_key=["missing"]
+        )
+        assert bad["success"] is False
+        assert "missing" in bad["error"]
+        assert dispatcher.db.executed == []
+
+    def test_create_table_without_requested_key_has_no_primary_key(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        result = adapter.create_table("plain_tbl", [{"name": "alpha", "type": "Long Integer"}])
+
+        assert result == {"success": True}
+        assert dispatcher.db.executed == ["CREATE TABLE [plain_tbl] ([alpha] INTEGER)"]
+
     def test_delete_table_drops_referencing_relations_first(self, adapter: DaoAdapter, dispatcher: FakeDispatcher):
         dispatcher.db.relations = FakeRelations(
             [
@@ -920,6 +976,41 @@ class TestQueryCrud:
 
         assert result["success"] is False
         assert result["error"] == "append denied"
+
+    def test_create_query_existing_name_is_error_and_keeps_sql(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        assert adapter.create_query("q1", "SELECT 1") == {"success": True}
+
+        result = adapter.create_query("q1", "SELECT 2")
+
+        assert result["success"] is False
+        assert "already exists" in result["error"].lower()
+        assert dispatcher.db.query_defs("q1").SQL == "SELECT 1"
+
+    def test_create_query_only_succeeds_when_query_really_exists_with_sql(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        dispatcher.db.CreateQueryDef = lambda name, sql: FakeQueryDef(name, sql)  # type: ignore[method-assign]
+
+        result = adapter.create_query("q1", "SELECT 1")
+
+        assert result["success"] is False
+        assert "not found" in result["error"].lower() or "not created" in result["error"].lower()
+
+    def test_create_query_accepts_access_sql_formatting(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        original_create = dispatcher.db.CreateQueryDef
+
+        def rewrite(name: str, sql: str) -> FakeQueryDef:
+            return original_create(name, "SELECT [CustomerID]\r\nFROM Customers;\r\n")
+
+        dispatcher.db.CreateQueryDef = rewrite  # type: ignore[method-assign]
+
+        result = adapter.create_query("q1", "SELECT [CustomerID] FROM [Customers]")
+
+        assert result == {"success": True}
 
     def test_set_query_sql_happy_path(self, adapter: DaoAdapter):
         adapter.create_query("q1", "SELECT 1")

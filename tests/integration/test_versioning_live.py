@@ -251,17 +251,19 @@ def workspace(tmp_path_factory: pytest.TempPathFactory) -> Any:
         try:
             close_shared()
         finally:
-            if runner is not None:
-                runner.close()
-            deadline = time.monotonic() + 15.0
-            remaining = _access_pids() - baseline_pids
-            while remaining and time.monotonic() < deadline:
-                time.sleep(0.5)
+            try:
+                if runner is not None:
+                    runner.close()
+                deadline = time.monotonic() + 15.0
                 remaining = _access_pids() - baseline_pids
-            if remaining:
-                print(f"LEFTOVER_ACCESS_PIDS: {sorted(remaining)}")
-            assert not remaining, f"leftover MSACCESS.EXE PIDs: {sorted(remaining)}"
-            mp.undo()
+                while remaining and time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    remaining = _access_pids() - baseline_pids
+                if remaining:
+                    print(f"LEFTOVER_ACCESS_PIDS: {sorted(remaining)}")
+                assert not remaining, f"leftover MSACCESS.EXE PIDs: {sorted(remaining)}"
+            finally:
+                mp.undo()
             assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == FIXTURE_SHA256
 
 

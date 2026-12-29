@@ -384,7 +384,9 @@ class TestLiveAdapterCharacterization:
         )
 
         assert not isinstance(result, Err), result
-        assert executed == ["CREATE TABLE [T] ([id] INTEGER NOT NULL)"]
+        assert executed == [
+            "CREATE TABLE [T] ([id] INTEGER NOT NULL, PRIMARY KEY ([id]))"
+        ]
 
 
 def test_shared_fake_dispatcher_matches_com_dispatcher_call_forwarding():

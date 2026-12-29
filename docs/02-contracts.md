@@ -14,7 +14,7 @@ with `ok()/err()` helpers.
 
 | Surface | Rendering | Evidence |
 |---|---|---|
-| MCP tool | Single `TextContent` with `json.dumps(dict)`; the same dict as `structuredContent`; `is_error = not success` (wire field `isError`) | `mcp_tools/core.py` `to_mcp_result` |
+| MCP tool | Single `TextContent` with `json.dumps(dict)`; the same dict as `structuredContent`; `is_error = not success` (wire field `isError`). Values that are not plain JSON are converted at this one boundary only: dates and datetimes become ISO 8601 text, dataclasses become their field mapping, and pydantic models become their JSON-mode dump, so plain JSON results stay byte-identical | `mcp_tools/core.py` `to_mcp_result` |
 | MCP dict shape | Ok → `{"success": true, "data", "rowcount"}`; Err → `{"success": false, "error"}` | `core.py:54-59` |
 | MCP `outputSchema` | One shared, permissive envelope on every tool (131 in the `full` profile): `success` (boolean) required, optional `data` (any JSON), `rowcount` (integer or null, default null), `error` (string or null, default null), `additionalProperties: true` so per-tool shapes still validate; declared once and attached at registration by a per-tool callable, never by editing a tool function | `mcp_tools/_registry.py` `ResultEnvelope` + `attach_result_envelope` in `register_tools` |
 | CLI | Same dict shape (JSON or human mode); `format_result` returns exit code 0 (Ok) / 1 (Err) | `cli_format.py:17-42` |
@@ -225,7 +225,26 @@ queries and standard VBA modules, and write table and relationship DDL.
 - `versioning_import_object` returns an error when Access cannot import the file.
   A failed import leaves an existing object with that name as it was; replacing an
   existing module's code is rolled back if the replacement fails.
+- If restoring the old object also fails, the error says the import failed, the
+  previous version could not be restored, and the object may be damaged. The old text
+  is saved to a file inside the allowed folders and that path is named in the error;
+  if there is no allowed folder, the error says the backup could not be saved.
 - The form and report text export/import tools use the same versioning path.
+
+## Tables, saved queries and migration results
+
+- `create_table` creates the requested primary key, including a key of several
+  columns in the order given (column `primary_key: true` flags or a `primary_key`
+  list of column names). Unknown key columns return an error before any table is
+  created. Tables without a requested key and AutoNumber tables behave as before.
+- `create_query` and `save_query` report success only when the saved query exists.
+  Access may reformat its SQL. Invalid SQL and an existing name are errors, and a failed
+  call leaves existing queries unchanged and creates nothing new. `save_query` with
+  `overwrite=true` updates the existing query.
+- `get_system_tables`, `extract_schema` and `get_migration_status` return JSON data
+  through the MCP server. Migration timestamps are ISO 8601 text, and the schema
+  returned by `extract_schema` can be passed as-is to `upload_schema` and
+  `transfer_data`.
 
 ## MCP tool annotations
 
