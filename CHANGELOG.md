@@ -48,6 +48,30 @@ that follow the release tags.
 - `create_query` and `save_query` no longer report an error after creating a query. They
   report success only when the query exists; invalid SQL or an
   existing name stays an error and leaves existing queries unchanged.
+- A failure to list saved queries before `create_query` is now an error and creates
+  nothing. A listing failure after the query was created says the query may have been
+  created and could not be checked.
+- `maintenance_compact_repair` now works through the MCP server and the CLI. The
+  original is never opened by Access or DAO: it is copied to a uniquely named work file,
+  which is compacted to a second temporary file and checked (table row counts, linked
+  tables, saved queries and format version). Immediately before the atomic replace the
+  original is checked again for exclusive availability and the same content hash as when
+  it was copied; a database open elsewhere or changed meanwhile is refused and left
+  alone. Any failure removes both temporary files and their lock files and leaves the
+  original bytes untouched. A very small window remains between that last check and the
+  atomic replace. The existing backup, confirmation and allowed-folder checks are kept;
+  passwords, encryption, database properties, startup options, relationships, links,
+  forms and VBA are preserved. Encrypted compaction no longer forces an old format
+  version and refuses a changed header. `stats` reports `original_size` and
+  `compacted_size`. All three mode names use DAO's `CompactDatabase`, which rebuilds and
+  repairs in one pass (`RepairDatabase` is not supported by ACE DAO). The explicitly
+  chosen ODBC backend keeps its clear refusal.
+- `maintenance_repair_with_access_cli` now finds Access in the Click-to-Run
+  `root\Office16` folder under both Program Files folders and from the `msaccess.exe`
+  App Paths registry entry. It runs `msaccess.exe /compact` on a temporary copy so the
+  original is never changed, uses a new unique target file, and reports success only
+  when that target exists, is not empty and opens. A stale target from an earlier run is
+  never accepted, and on timeout only the process it started is ended.
 - `get_system_tables`, `extract_schema` and `get_migration_status` now return their data
   through the MCP server instead of failing with "not JSON serializable". Dates are
   returned as ISO 8601 text, and the schema returned by `extract_schema` can be passed

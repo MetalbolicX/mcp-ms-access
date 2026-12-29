@@ -9,10 +9,6 @@ there run without a prompt, so no MCP agent may widen macro trust.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
-from contextvars import ContextVar
-from functools import wraps
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -21,66 +17,14 @@ from mcp.types import CallToolResult
 from ..application.maintenance import MaintenanceUseCases
 from ..safety import allowed_dirs_from_env
 from ._registry import ADDITIVE, DESTRUCTIVE, OVERWRITE, READ_ONLY, ToolRegistry, register_tools
-from ._session_registry import SessionOpenError, registry
+from ._session_registry import registry
 from .core import _progress_sink, _result_to_dict, to_mcp_result
 
 __all__ = ["register", "to_mcp_result", "_TOOLS"]
 
 
-class _ToolSession:
-    def __init__(self, path: str) -> None:
-        self.path = path
-        self.stack = ExitStack()
-        self.database = None
-
-    def open(self, *, com_read_only: bool | None = None):
-        if self.database is None:
-            self.database = self.stack.enter_context(
-                registry.open_session(
-                    self.path,
-                    backend="com",
-                    readonly=True,
-                    com_read_only=com_read_only,
-                    allowed_dirs=allowed_dirs_from_env(),
-                )
-            )
-        return self.database
-
-
-_active_session: ContextVar[_ToolSession | None] = ContextVar("maintenance_tool_session", default=None)
-
-
-def _connected_compact_tool(function: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(function)
-    def wrapped(path: str, *args: Any, **kwargs: Any) -> Any:
-        if not kwargs.get("confirm", args[1] if len(args) > 1 else False):
-            return function(path, *args, **kwargs)
-        session = _ToolSession(path)
-        token = _active_session.set(session)
-        try:
-            return function(path, *args, **kwargs)
-        except SessionOpenError as exc:
-            return to_mcp_result(_result_to_dict(exc.result))
-        finally:
-            _active_session.reset(token)
-            session.stack.close()
-
-    return wrapped
-
-
-def _new_maintenance(readonly: bool = True) -> MaintenanceUseCases:
-    session = _active_session.get()
-    if session is not None:
-        # com_read_only carries this tool's own read intent to the Access COM open;
-        # the session's readonly flag keeps its existing meaning.
-        database = session.open(com_read_only=readonly)
-        return MaintenanceUseCases(
-            adapter=database._get_adapter(),  # noqa: SLF001 - the registry-owned DB session manages this adapter
-            readonly=readonly,
-            db_path=session.path,
-            allowed_dirs=allowed_dirs_from_env(),
-        )
-    return registry.track(MaintenanceUseCases(readonly=readonly, db_path=None, allowed_dirs=allowed_dirs_from_env()))
+def _new_maintenance(readonly: bool = True, db_path: str | None = None) -> MaintenanceUseCases:
+    return registry.track(MaintenanceUseCases(readonly=readonly, db_path=db_path, allowed_dirs=allowed_dirs_from_env()))
 
 
 def maintenance_backup(
@@ -151,10 +95,21 @@ def maintenance_compact_repair(
     params: dict[str, Any] | None = None,
     confirm: bool = False,
 ) -> CallToolResult:
-    """Compact, repair, or compact-and-repair the database (destructive)."""
+    """Compact or repair the database safely (destructive).
+
+    The original is copied to a uniquely named work file, which is compacted to
+    a second temporary file and checked against the work copy (tables, row
+    counts, links, saved queries and format version).  The original is never
+    opened by Access or DAO; it is replaced atomically only after a final check
+    that it is still not open elsewhere and still has the copied content hash.
+    Any failure removes both temporary files and their lock files and leaves
+    the original untouched.  Passwords and encryption are preserved.  DAO's
+    compact operation rebuilds and repairs in one pass, so all three modes run
+    it.
+    """
     p = params or {}
     mode = p.get("mode", "compact")
-    uc = _new_maintenance(readonly=False)
+    uc = _new_maintenance(readonly=False, db_path=path)
     result = uc.compact_repair(path, mode, confirm=confirm)
     return to_mcp_result(_result_to_dict(result))
 
@@ -230,9 +185,10 @@ def maintenance_repair_with_access_cli(
 ) -> CallToolResult:
     """Repair via msaccess.exe /compact CLI (Rung 3 recovery).
 
-    Runs ``msaccess.exe "<path>" /compact`` to repair a corrupt database.
-    Requires Windows and Microsoft Access installed.
-    Confirm gate required.
+    Runs ``msaccess.exe /compact`` on a temporary copy of the database, so the
+    original is never changed.  Success requires a new, non-empty target file
+    that opens.  Access is found in Program Files (including Click-to-Run),
+    the App Paths registry entry and PATH.  Confirm gate required.
     """
     uc = _new_maintenance(readonly=False)
     result = uc.repair_with_access_cli(path, confirm=confirm)
@@ -336,7 +292,7 @@ _TOOLS: ToolRegistry = {
     ),
     "maintenance_compact_repair": (
         maintenance_compact_repair,
-        "Compact, repair, or compact-and-repair the database (destructive).",
+        "Compact or repair a database safely: compacts a work copy, verifies it, then atomically replaces the original (destructive).",
         DESTRUCTIVE,
     ),
     "maintenance_diagnose_environment": (
@@ -356,8 +312,8 @@ _TOOLS: ToolRegistry = {
     ),
     "maintenance_repair_with_access_cli": (
         maintenance_repair_with_access_cli,
-        "Repair database via msaccess.exe /compact CLI (Rung 3, confirm required).",
-        # Writes a fixed temp target that a repeat run overwrites (application/maintenance.py:521).
+        "Repair a temporary copy with msaccess.exe /compact, verify the new target opens and leave the original unchanged (confirm required).",
+        # Writes a uniquely named temp target; the original is never changed.
         OVERWRITE,
     ),
     "maintenance_salvage_database": (
@@ -372,14 +328,6 @@ _TOOLS: ToolRegistry = {
         OVERWRITE,
     ),
 }
-
-_connected_compact_repair = _connected_compact_tool(maintenance_compact_repair)
-_TOOLS["maintenance_compact_repair"] = (
-    _connected_compact_repair,
-    _TOOLS["maintenance_compact_repair"][1],
-    _TOOLS["maintenance_compact_repair"][2],
-)
-maintenance_compact_repair = _connected_compact_repair
 
 
 def register(mcp: MCPServer) -> None:

@@ -152,14 +152,11 @@ def _find(db: Any, collection: str, name: str) -> Any:
 
 
 def _find_querydef(db: Any, name: str) -> Any:
-    """Find an existing query by name without creating one as a side effect."""
+    """Find an existing query by name; a listing failure raises instead of looking absent."""
     want = name.casefold()
-    try:
-        for qdef in db.QueryDefs:
-            if str(qdef.Name).casefold() == want:
-                return qdef
-    except Exception:
-        pass
+    for qdef in db.QueryDefs:
+        if str(qdef.Name).casefold() == want:
+            return qdef
     return None
 
 
@@ -393,14 +390,36 @@ class DaoAdapter:
         def _do() -> dict:
             try:
                 db = self._dispatcher.current_db
-                if _find_querydef(db, name) is not None:
+                try:
+                    existing = _find_querydef(db, name)
+                except Exception as e:
+                    detail = _strip_password(str(e))
+                    return {
+                        "success": False,
+                        "error": (
+                            f"Could not list saved queries before creating '{name}': "
+                            f"{detail}; nothing was created"
+                        ),
+                    }
+                if existing is not None:
                     return {"success": False, "error": f"Query '{name}' already exists"}
                 # A named DAO CreateQueryDef appends the query itself; calling
                 # QueryDefs.Append afterwards raises "Invalid operation".
                 db.CreateQueryDef(name, sql)
                 # The stored SQL is not compared with the request: Access rewrites
                 # valid SQL (aliases, joins, parameters) and rejects invalid SQL itself.
-                if _find_querydef(db, name) is None:
+                try:
+                    created = _find_querydef(db, name)
+                except Exception as e:
+                    detail = _strip_password(str(e))
+                    return {
+                        "success": False,
+                        "error": (
+                            f"Query '{name}' may have been created, but could not be "
+                            f"checked because saved queries could not be listed: {detail}"
+                        ),
+                    }
+                if created is None:
                     return {
                         "success": False,
                         "error": f"Query '{name}' was not created",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 __all__ = [
@@ -323,6 +324,35 @@ def _check_salvage(ctx: Any, result: dict[str, Any]) -> None:
     assert data["total_tables"] >= 8, data
     assert ctx_path_exists(data["renamed_path"]), data
     assert ctx_path_exists(data["new_path"]), data
+
+
+def _check_compact_repair(ctx: Any, result: dict[str, Any]) -> None:
+    data = result["data"]
+    path = ctx.paths["compact"]
+    assert data["path"] == str(path), data
+    assert data["mode"] == "compact", data
+    assert data["output_path"] is None, data
+    stats = data["stats"]
+    assert isinstance(stats, dict), data
+    assert 0 < stats["compacted_size"] <= path.stat().st_size < stats["original_size"], stats
+    tables = _tool_success_data(ctx, "get_tables", {"path": str(path)})
+    assert {"Orders", "Customers"} <= {item["name"] for item in tables}, tables
+    rows = _tool_success_data(
+        ctx,
+        "query_data",
+        {"path": str(path), "sql": "SELECT COUNT(*) AS n FROM [Orders]"},
+    )
+    assert rows == [{"n": 6}], rows
+
+
+def _check_repair_access_cli(ctx: Any, result: dict[str, Any]) -> None:
+    data = result["data"]
+    target = Path(data["target_path"])
+    assert isinstance(data["target_path"], str), data
+    assert target.is_file() and target.stat().st_size > 0, data
+    assert target != ctx.paths["repair_cli"], data
+    tables = _tool_success_data(ctx, "get_tables", {"path": str(target)})
+    assert {"Orders", "Customers"} <= {item["name"] for item in tables}, tables
 
 
 def _check_create_db(ctx: Any, result: dict[str, Any]) -> None:
@@ -918,10 +948,7 @@ CASES: dict[str, Case] = {
             "params": {},
             "confirm": True,
         },
-        xfail_reason=(
-            "maintenance_repair_with_access_cli: msaccess.exe not found; install "
-            "Microsoft Access or add it to PATH"
-        ),
+        check=_check_repair_access_cli,
         timeout=150.0,
     ),
     "maintenance_salvage_database": Case(
@@ -1403,9 +1430,7 @@ CASES: dict[str, Case] = {
             "params": {"mode": "compact"},
             "confirm": True,
         },
-        xfail_reason=(
-            "maintenance_compact_repair: \"'AccessAdapter' object has no attribute 'compact_repair'\""
-        ),
+        check=_check_compact_repair,
         timeout=120.0,
     ),
     "versioning_import_all": Case(

@@ -17,8 +17,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
-from ..errors import Err, Ok, Result, operation_error
+from ..errors import Err, Ok, Result, operation_error, strip_password
 from ..errors import err as _err
 from ..errors import ok as _ok
 from ..safety import WritePolicy, is_path_allowed
@@ -34,6 +35,101 @@ MaintenanceProgress = Callable[[int, int | None, str], None]
 #: S3: ``maintenance_backup`` reports at most this many notifications while copying/hashing
 #: one file, plus one for the final byte count.
 _BACKUP_PROGRESS_STEPS = 20
+
+#: Seconds the msaccess.exe /compact escalation may run before this tool ends its own child.
+ACCESS_CLI_REPAIR_TIMEOUT = 120
+
+#: Registry keys where Office registers the msaccess.exe App Paths entry.
+_APP_PATHS_KEYS = (
+    ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\App Paths\msaccess.exe"),
+    ("HKLM", r"Software\Microsoft\Windows\CurrentVersion\App Paths\msaccess.exe"),
+    ("HKCU", r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\msaccess.exe"),
+    ("HKLM", r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\msaccess.exe"),
+)
+
+
+def _registry_msaccess_paths() -> list[str]:
+    """Return existing msaccess.exe paths from the App Paths registry entries."""
+    if sys.platform != "win32":
+        return []
+    from ..backends.office_registry import WinRegistry
+
+    paths: list[str] = []
+    try:
+        registry = WinRegistry()
+    except Exception:
+        return paths
+    for hive, key in _APP_PATHS_KEYS:
+        try:
+            values = registry.values(hive, key)
+        except Exception:
+            continue
+        if not values:
+            continue
+        raw = values.get("")
+        if isinstance(raw, str) and raw:
+            expanded = os.path.expandvars(raw)
+            if expanded not in paths:
+                paths.append(expanded)
+    return paths
+
+
+def _find_msaccess_exe() -> str | None:
+    """Find msaccess.exe in Program Files (including Click-to-Run), App Paths and PATH."""
+    candidates: list[str] = []
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable, "")
+        if not base:
+            continue
+        office = Path(base) / "Microsoft Office"
+        candidates.append(str(office / "root" / "Office16" / "msaccess.exe"))
+        candidates.append(str(office / "Office16" / "msaccess.exe"))
+    candidates.extend(_registry_msaccess_paths())
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        candidates.append(str(Path(local) / "Microsoft" / "Windows" / "MS Access" / "msaccess.exe"))
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    found = shutil.which("msaccess.exe")
+    if found and Path(found).is_file():
+        return found
+    return None
+
+
+def _verify_access_cli_output(target: Path) -> str | None:
+    """Return an error when the /compact target is missing, empty or cannot open."""
+    if not target.is_file():
+        return (
+            f"msaccess.exe /compact exited 0 but produced no output at {target}; "
+            "escalating (output verification failed)"
+        )
+    if target.stat().st_size == 0:
+        return (
+            f"msaccess.exe /compact produced an empty file at {target}; "
+            "escalating (output verification failed)"
+        )
+    adapter = None
+    try:
+        from ..backends import DATA_READ_CAPS, BackendSelector
+
+        adapter = BackendSelector.get_adapter(
+            db_path=str(target), backend="dao", capabilities=DATA_READ_CAPS
+        )
+        adapter.connect(str(target))
+        return None
+    except Exception as exc:
+        detail = strip_password(str(exc))
+        return (
+            f"msaccess.exe /compact produced a file at {target} that does not open: "
+            f"{detail}; escalating (output verification failed)"
+        )
+    finally:
+        if adapter is not None:
+            try:
+                adapter.disconnect()
+            except Exception:
+                pass
 
 
 def kill_access_processes(*, timeout: int = 30) -> tuple[list[str], list[str]]:
@@ -96,11 +192,13 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
         readonly: bool = True,
         db_path: str | None = None,
         allowed_dirs: list[Path] | None = None,
+        backend: str = "auto",
     ) -> None:
         self._adapter = adapter
         self._policy = WritePolicy(readonly=readonly)
         self._db_path = db_path
         self._allowed_dirs = allowed_dirs or []
+        self._backend = backend
 
     def _confirm_gate(self, op: str, confirm: bool) -> Err | None:
         if ack := self._policy.require_acknowledgment(op, confirm):
@@ -451,30 +549,59 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
         if err := self._confirm_gate("compact_repair", confirm):
             return err
 
-        # Disposable paths bypass allowed_dirs guard (they go to temp dir)
-        if not self._is_disposable_path(path):
-            if not is_path_allowed(path, self._allowed_dirs):
-                return _err(f"Database path not allowed: {path}")
+        backend = self._backend.casefold()
+        env_backend = os.environ.get("ACCESS_MCP_BACKEND", "").strip().casefold()
+        if backend == "odbc" or (backend == "auto" and env_backend == "odbc"):
+            return _err(
+                "Compact/repair requires the access (COM) backend; "
+                "ODBC does not support DAO DBEngine.CompactDatabase."
+            )
+        if self._adapter is not None:
+            from ..backends.odbc import OdbcAdapter
+
+            if isinstance(self._adapter, OdbcAdapter):
+                return _err(
+                    "Compact/repair requires the access (COM) backend; "
+                    "ODBC does not support DAO DBEngine.CompactDatabase."
+                )
+
+        disposable = self._is_disposable_path(path)
+        if not disposable and not is_path_allowed(path, self._allowed_dirs):
+            return _err(f"Database path not allowed: {path}")
+        if not Path(path).is_file():
+            return _err(f"File not found: {path}")
+
+        from ..backends.compact import compact_repair_database, file_is_exclusively_available
+
+        if not file_is_exclusively_available(Path(path)):
+            return _err(
+                f"Database is open by another process or session: {Path(path).name}. "
+                "Close it before compacting or repairing."
+            )
+
+        original_size = Path(path).stat().st_size
+        if not disposable:
             backup_result = self._preflight_backup(path)
             if isinstance(backup_result, Err):
                 return backup_result
 
-        if err := self._ensure_adapter():
-            return err
-        assert self._adapter is not None  # noqa: S101 - _ensure_adapter establishes the application invariant
+        from ..credentials import resolve_password
 
         try:
-            result = self._adapter.compact_repair(path, mode)
-            return _ok(
-                data={
-                    "path": path,
-                    "mode": mode,
-                    "output_path": None,
-                    "stats": result if isinstance(result, dict) else None,
-                }
-            )
+            result = compact_repair_database(path, mode, password=resolve_password(path))
         except Exception as e:
             return operation_error(e)
+        stats = dict(result) if isinstance(result, dict) else None
+        if stats is not None:
+            stats["original_size"] = original_size
+        return _ok(
+            data={
+                "path": path,
+                "mode": mode,
+                "output_path": None,
+                "stats": stats,
+            }
+        )
 
     def diagnose_environment(self, path: str | None = None) -> Result:
         """Run environment checks, plus the trust state of *path*'s folder when known.
@@ -537,16 +664,12 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
     # -------------------------------------------------------------------------
 
     def repair_with_access_cli(self, path: str, *, confirm: bool) -> Result:
-        """Rung 3: repair via msaccess.exe /compact CLI.
+        """Rung 3: repair via msaccess.exe /compact CLI on a temporary copy.
 
-        Runs ``msaccess.exe "<path>" /compact "<target>"`` where target is a
-        temp copy; the original is never mutated in place.
-
-        Returns Err if:
-        - confirm=False (confirmation required)
-        - not on Windows
-        - msaccess.exe cannot be located
-        - subprocess exits non-zero or times out
+        Access compacts a temporary copy of the database to a new uniquely named
+        target; the original is never passed to Access.  Success requires the new
+        target to exist, be non-empty and open.  On timeout only the process this
+        tool started is ended.
         """
         if err := self._confirm_gate("repair_with_access_cli", confirm):
             return err
@@ -560,56 +683,81 @@ class MaintenanceUseCases(AdapterLifecycle[MaintenanceAdapterProtocol]):
         if not is_path_allowed(path, self._allowed_dirs):
             return _err(f"Database path not allowed: {path}")
 
-        # Probe for msaccess.exe — standard Office16 locations + PATH
-        candidates: list[str] = []
-        office16 = Path(os.environ.get("ProgramFiles", "")) / "Microsoft Office" / "Office16"
-        if office16.exists():
-            candidates.append(str(office16 / "msaccess.exe"))
-        # Also check common alternate locations
-        for base in [
-            Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Office" / "Office16",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "MS Access",
-        ]:
-            if base.exists():
-                candidates.append(str(base / "msaccess.exe"))
-
-        exe_path = None
-        for candidate in candidates:
-            if Path(candidate).exists():
-                exe_path = candidate
-                break
-        if exe_path is None:
-            exe_path = shutil.which("msaccess.exe")
-
-        if exe_path is None or not Path(exe_path).exists():
+        exe_path = _find_msaccess_exe()
+        if exe_path is None or not Path(exe_path).is_file():
             return _err("msaccess.exe not found; install Microsoft Access or add it to PATH")
 
-        # Target is a temp file — we compact TO the target, Access handles it
         target_dir = Path(tempfile.gettempdir()) / "ms_access_cli_repair"
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"repair_{Path(path).name}"
+        source_name = Path(path).name
+        while True:
+            token = uuid4().hex
+            target = target_dir / f"repair_{token}_{source_name}"
+            work_copy = target_dir / f"work_{token}_{source_name}"
+            if not target.exists() and not work_copy.exists():
+                break
 
         try:
-            proc = subprocess.run(
-                [exe_path, path, "/compact", str(target)],
-                capture_output=True,
-                timeout=120,
-                check=False,
+            shutil.copy2(path, work_copy)
+        except Exception as exc:
+            return operation_error(exc, label="Cannot copy database for msaccess.exe /compact")
+
+        succeeded = False
+        try:
+            try:
+                proc = subprocess.Popen(
+                    [exe_path, str(work_copy), "/compact", str(target)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            except Exception as exc:
+                return operation_error(exc, label="Cannot start msaccess.exe /compact")
+            try:
+                _stdout, stderr = proc.communicate(timeout=ACCESS_CLI_REPAIR_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.communicate(timeout=10)
+                except Exception:
+                    pass
+                return _err(
+                    f"msaccess.exe /compact timed out after {ACCESS_CLI_REPAIR_TIMEOUT:g}s; "
+                    "the process it started was ended"
+                )
+            if proc.returncode != 0:
+                raw_error = stderr
+                if isinstance(raw_error, bytes):
+                    error_text = raw_error.decode("utf-8", errors="replace")
+                else:
+                    error_text = str(raw_error or "")
+                return _err(
+                    f"msaccess.exe /compact failed (exit {proc.returncode}): "
+                    f"{strip_password(error_text)}"
+                )
+            verification_error = _verify_access_cli_output(target)
+            if verification_error is not None:
+                return _err(verification_error)
+            succeeded = True
+            return _ok(
+                data={
+                    "original_path": path,
+                    "exe_used": exe_path,
+                    "target_path": str(target),
+                }
             )
-        except subprocess.TimeoutExpired:
-            return _err("msaccess.exe /compact timed out after 120s")
-
-        if proc.returncode != 0:
-            stderr = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
-            return _err(f"msaccess.exe /compact failed (exit {proc.returncode}): {stderr}")
-
-        if not target.is_file():
-            return _err(
-                f"msaccess.exe /compact exited 0 but produced no output at {target}; "
-                "escalating (output verification failed)"
-            )
-
-        return _ok(data={"original_path": path, "exe_used": exe_path, "target_path": target})
+        finally:
+            try:
+                work_copy.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if not succeeded:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # -------------------------------------------------------------------------
     # Rung 4 — salvage_database

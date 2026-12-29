@@ -299,12 +299,13 @@ def _versioning_use_cases(opts: argparse.Namespace) -> VersioningUseCases:
 
 
 def _maintenance_use_cases(opts: argparse.Namespace) -> MaintenanceUseCases:
-    """Construct MaintenanceUseCases honoring --allow-write and --db."""
+    """Construct MaintenanceUseCases honoring --allow-write, --db and --backend."""
     readonly = not getattr(opts, "allow_write", False)
     return MaintenanceUseCases(
         readonly=readonly,
         db_path=getattr(opts, "db", None),
         allowed_dirs=allowed_dirs_from_env(),
+        backend=getattr(opts, "backend", "auto"),
     )
 
 
@@ -2194,10 +2195,21 @@ def _build_maintenance_parser(sub: argparse._SubParsersAction) -> None:
     m_dev_copy_deploy.add_argument("--target", type=str, required=True)
     _add_global_flags(m_dev_copy_deploy)
 
-    m_compact_repair = maintenance_subparsers.add_parser("compact-repair", help="Compact and/or repair database (destructive)")
+    m_compact_repair = maintenance_subparsers.add_parser(
+        "compact-repair",
+        help=(
+            "Compact or repair a database safely: compacts a work copy, verifies "
+            "it, then atomically replaces the original (destructive)"
+        ),
+    )
     m_compact_repair.set_defaults(maintenance_action="compact-repair", func=_with_maintenance(_cmd_maintenance_compact_repair))
     m_compact_repair.add_argument("path", type=str, help="Path to .accdb file")
-    m_compact_repair.add_argument("--mode", choices=["compact", "repair", "compact_and_repair"], default="compact", help="Operation mode")
+    m_compact_repair.add_argument(
+        "--mode",
+        choices=["compact", "repair", "compact_and_repair"],
+        default="compact",
+        help="Operation mode (DAO compact rebuilds and repairs for all three modes)",
+    )
     _add_global_flags(m_compact_repair)
 
     m_diagnose = maintenance_subparsers.add_parser("diagnose", help="Run environment diagnostics")

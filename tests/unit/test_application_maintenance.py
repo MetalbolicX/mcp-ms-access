@@ -399,47 +399,112 @@ class TestCompactRepair:
         assert isinstance(result, Err)
         assert "requires explicit confirmation" in result.message
 
-    def test_compact_repair_adapter_called(self, tmp_path):
+    def test_compact_repair_uses_helper_without_connecting_an_adapter(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
 
         target = tmp_path / "test.accdb"
         target.write_bytes(b"db content")
+        calls: list[tuple[str, str, str]] = []
 
+        def fake_compact(path: str, mode: str, *, password: str = "") -> dict[str, int]:
+            calls.append((path, mode, password))
+            return {"original_size": len(b"db content"), "compacted_size": 7}
+
+        monkeypatch.setattr(compact, "compact_repair_database", fake_compact)
         adapter = FakeMaintenanceAdapter()
         uc = MaintenanceUseCases(adapter=adapter, readonly=False, db_path=None, allowed_dirs=[tmp_path])
 
-        result = uc.compact_repair(
-            path=str(target),
-            mode="compact",
-            confirm=True,
-        )
+        result = uc.compact_repair(path=str(target), mode="compact", confirm=True)
 
         assert isinstance(result, Ok)
-        assert any(
-            call[0] == "compact_repair"
-            for call in adapter.calls
-        )
+        assert calls == [(str(target), "compact", "")]
+        assert adapter.calls == []
+        assert result.data["stats"] == {"original_size": 10, "compacted_size": 7}
 
-    def test_compact_repair_engine_error(self, tmp_path):
+    def test_compact_repair_helper_error_returns_err_and_leaves_original(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
 
         target = tmp_path / "test.accdb"
-        target.write_bytes(b"db content")
+        target.write_bytes(b"ORIGINAL DB BYTES")
+        before_mtime = target.stat().st_mtime_ns
 
-        adapter = FakeMaintenanceAdapter(compact_error="DAO engine error")
+        def fail_compact(_path: str, _mode: str, *, password: str = "") -> dict[str, int]:
+            raise RuntimeError("DAO engine error")
+
+        monkeypatch.setattr(compact, "compact_repair_database", fail_compact)
+        adapter = FakeMaintenanceAdapter()
         uc = MaintenanceUseCases(adapter=adapter, readonly=False, db_path=None, allowed_dirs=[tmp_path])
 
-        result = uc.compact_repair(
-            path=str(target),
-            mode="compact",
-            confirm=True,
-        )
+        result = uc.compact_repair(path=str(target), mode="compact", confirm=True)
 
         assert isinstance(result, Err)
         assert "DAO engine error" in result.message
+        assert target.read_bytes() == b"ORIGINAL DB BYTES"
+        assert target.stat().st_mtime_ns == before_mtime
+        assert adapter.calls == []
 
-    def test_compact_repair_disposable_path_no_preflight(self, tmp_path):
+    def test_compact_repair_refuses_when_file_is_open_elsewhere_before_backup(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
+
+        target = tmp_path / "test.accdb"
+        target.write_bytes(b"ORIGINAL DB BYTES")
+        calls: list[str] = []
+        monkeypatch.setattr(compact, "file_is_exclusively_available", lambda _path: False)
+        monkeypatch.setattr(
+            compact,
+            "compact_repair_database",
+            lambda path, mode, *, password="": calls.append(path) or {},
+        )
+        adapter = FakeMaintenanceAdapter()
+        uc = MaintenanceUseCases(adapter=adapter, readonly=False, db_path=None, allowed_dirs=[tmp_path])
+
+        result = uc.compact_repair(path=str(target), mode="compact", confirm=True)
+
+        assert isinstance(result, Err)
+        assert "open" in result.message.lower()
+        assert calls == []
+        assert adapter.calls == []
+        assert not (tmp_path / "ms_access_backups").exists()
+        assert target.read_bytes() == b"ORIGINAL DB BYTES"
+
+    def test_compact_repair_refuses_path_outside_allowed_folders(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
+
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        other_temp = tmp_path / "othertemp"
+        other_temp.mkdir()
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(other_temp))
+        outside = tmp_path / "outside.accdb"
+        outside.write_bytes(b"ORIGINAL")
+        monkeypatch.setattr(
+            compact, "compact_repair_database", lambda *_a, **_k: pytest.fail("called")
+        )
+        uc = MaintenanceUseCases(readonly=False, db_path=None, allowed_dirs=[allowed])
+
+        result = uc.compact_repair(path=str(outside), mode="compact", confirm=True)
+
+        assert isinstance(result, Err)
+        assert "not allowed" in result.message.lower()
+        assert outside.read_bytes() == b"ORIGINAL"
+
+    def test_compact_repair_disposable_path_no_preflight(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
 
         disposable_dir = tempfile.mkdtemp(prefix="ms_access_")
         target = Path(disposable_dir) / "test.accdb"
@@ -447,6 +512,13 @@ class TestCompactRepair:
             f.write(b"db content")
 
         try:
+            calls: list[str] = []
+            monkeypatch.setattr(
+                compact,
+                "compact_repair_database",
+                lambda path, mode, *, password="": calls.append(path)
+                or {"original_size": 10, "compacted_size": 5},
+            )
             adapter = FakeMaintenanceAdapter()
             uc = MaintenanceUseCases(adapter=adapter, readonly=False, db_path=None, allowed_dirs=[tmp_path])
 
@@ -457,8 +529,57 @@ class TestCompactRepair:
             )
 
             assert isinstance(result, Ok)
+            assert calls == [target]
+            assert adapter.calls == []
+            assert not (tmp_path / "ms_access_backups").exists()
         finally:
             shutil.rmtree(disposable_dir, ignore_errors=True)
+
+    @pytest.mark.parametrize("backend", ["odbc"])
+    def test_compact_repair_explicit_odbc_backend_refuses(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch, backend: str
+    ):
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
+
+        target = tmp_path / "test.accdb"
+        target.write_bytes(b"ORIGINAL DB BYTES")
+        monkeypatch.setattr(
+            compact, "compact_repair_database", lambda *_a, **_k: pytest.fail("called")
+        )
+        uc = MaintenanceUseCases(
+            readonly=False,
+            db_path=None,
+            allowed_dirs=[tmp_path],
+            backend=backend,
+        )
+
+        result = uc.compact_repair(path=str(target), mode="compact", confirm=True)
+
+        assert isinstance(result, Err)
+        assert "odbc" in result.message.lower()
+        assert "com" in result.message.lower()
+        assert target.read_bytes() == b"ORIGINAL DB BYTES"
+
+    def test_compact_repair_odbc_env_choice_refuses(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from ms_access_mcp.application.maintenance import MaintenanceUseCases
+        from ms_access_mcp.backends import compact
+
+        target = tmp_path / "test.accdb"
+        target.write_bytes(b"ORIGINAL DB BYTES")
+        monkeypatch.setenv("ACCESS_MCP_BACKEND", "odbc")
+        monkeypatch.setattr(
+            compact, "compact_repair_database", lambda *_a, **_k: pytest.fail("called")
+        )
+        uc = MaintenanceUseCases(readonly=False, db_path=None, allowed_dirs=[tmp_path])
+
+        result = uc.compact_repair(path=str(target), mode="compact", confirm=True)
+
+        assert isinstance(result, Err)
+        assert "odbc" in result.message.lower()
+        assert target.read_bytes() == b"ORIGINAL DB BYTES"
 
 
 # =============================================================================

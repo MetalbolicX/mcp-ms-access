@@ -62,9 +62,6 @@ class AutomationAdapterProtocol(AdapterLifecycleProtocol, Protocol):
 class MaintenanceAdapterProtocol(AdapterLifecycleProtocol, Protocol):
     """Backend adapter surface used by ``MaintenanceUseCases``."""
 
-    def compact_repair(self, path: str, mode: str, /) -> Any:
-        ...
-
     def recover(self, /) -> Any:
         ...
 

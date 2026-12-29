@@ -147,7 +147,7 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
 | `links` | Linked tables listing |
 | `automation` | forms / reports / macros / vba |
 | `versioning` | export/import objects, compare, schema DDL |
-| `maintenance` | backup, dev-copy pipeline, compact-repair, diagnose, recover, trusted-locations (list/check MCP + CLI; add/remove CLI only, `--yes` required) |
+| `maintenance` | backup, dev-copy pipeline, compact-repair (safe verified copy; `--yes` required), diagnose, recover, trusted-locations (list/check MCP + CLI; add/remove CLI only, `--yes` required) |
 | `mcp` | stdio server with `--profile` |
 
 ## MCP tool parameter conventions
@@ -187,6 +187,44 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
     folder: only the exact `.<name>.<uuid4 hex>.tmp.xlsx` names, unchanged for an hour.
     A `DatabaseUseCases(backend="com")` caller gets an error for csv, json and
     `generate_sql` that names the backends that support them.
+
+## Maintenance compact and repair
+
+- `maintenance_compact_repair` (MCP) and `maintenance compact-repair` (CLI) accept the
+  mode names `compact`, `repair` and `compact_and_repair` and keep the result fields
+  `path`, `mode`, `output_path` (still `null`) and `stats` (`original_size` and
+  `compacted_size` in bytes). They keep the existing pre-flight backup, confirmation and
+  allowed-folder checks.
+- DAO's `CompactDatabase` is the only compact/repair operation supported by the ACE DAO
+  engine (`RepairDatabase` reports that it is not supported for this type of object). It
+  rebuilds and repairs in one pass, so all three mode names run the same safe operation;
+  the help and tool text say so plainly.
+- The original is never opened by Access or DAO and is never written to except by the
+  final atomic replace. The tool copies it to a uniquely named work file in the same
+  folder, compacts that work copy to a second temporary file, and checks the result
+  against the work copy (local table row counts, linked tables, saved queries and format
+  version).
+- Immediately before the replace the original is checked again: it must not be open
+  elsewhere and its SHA-256 hash must still match the copied content. If it is open or
+  changed, the tool refuses with a clear message and leaves it alone. A very small
+  window remains between this final check and the atomic replace; no server lock is held
+  across it. Any failure (including a failed replace) leaves the original untouched and
+  removes both temporary files and any `.laccdb`/`.ldb` lock files belonging to them.
+- A database held open by another process or by the server's own cached connection is
+  refused with a clear message before anything changes, and a new session works on the
+  new file afterwards. Passwords and encryption are preserved (or an encrypted database
+  is refused before changes when its password cannot be preserved safely); encrypted
+  compaction passes no fixed format version and refuses a changed header. A password is
+  never written to an error or result.
+- Database properties, startup options, relationships, links, forms and VBA survive the
+  round trip without running startup code. The explicitly chosen ODBC backend keeps its
+  clear refusal.
+- `maintenance_repair_with_access_cli` finds `msaccess.exe` in Program Files (including
+  the Click-to-Run `root\Office16` folder) under both Program Files folders, the
+  `msaccess.exe` App Paths registry entry and PATH. It runs `/compact` on a temporary
+  copy, never changes the original, uses a new unique target name, and reports success
+  only when that target exists, is non-empty and opens. On timeout it ends only the
+  process it started.
 
 ## Versioning exports, imports and schema DDL
 

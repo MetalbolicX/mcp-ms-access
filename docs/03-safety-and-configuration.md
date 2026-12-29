@@ -244,8 +244,8 @@ non-goal.
 detail in the spec and `README.md` § Recovery ladder):
 
 1. Reopen with retry (stale `.ldb` backoff) — automatic.
-2. `compact_repair` (DAO, confirm-gated).
-3. CLI escalation: `msaccess.exe /compact` (requires installed Access).
+2. `compact_repair` (DAO `DBEngine.CompactDatabase`, confirm-gated): never opens the original with Access/DAO; copies it to a work file, compacts that to a second temporary file, verifies tables/row counts/links/saved queries and format version, then rechecks the original's exclusive availability and SHA-256 hash before an atomic replace (a very small check-to-replace window remains). Refuses a database open elsewhere or changed meanwhile, removes both temporary files and their `.laccdb`/`.ldb` files on every path, keeps passwords/encryption and refuses a changed header, and preserves properties/startup options/links/forms/VBA without running startup code. All three mode names use this DAO compact/rebuild because ACE DAO has no separate repair operation; the explicitly chosen ODBC backend keeps its refusal.
+3. CLI escalation: `repair_with_access_cli` runs `msaccess.exe /compact` on a temporary copy (original untouched), finds Access in Program Files including Click-to-Run or via App Paths, verifies the new target exists, is non-empty and opens, and on timeout ends only the process it started.
 4. Salvage: fresh file, row-by-row copy, original renamed
    `<name>.corrupt-<timestamp>.accdb`, per-table loss report.
 5. Restore from the surviving auto-session backup.

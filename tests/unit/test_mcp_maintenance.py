@@ -68,27 +68,23 @@ class TestMaintenanceRegister:
 
 
 class TestMaintenanceConnectedCompactRepair:
-    def test_compact_repair_dispatches_through_connected_adapter(self, monkeypatch, tmp_path):
-        from ms_access_mcp.backends import BackendSelector
+    def test_compact_repair_does_not_connect_an_adapter_to_the_original(
+        self, monkeypatch, tmp_path
+    ):
+        from ms_access_mcp.backends import BackendSelector, compact
         from ms_access_mcp.mcp_tools import maintenance
 
-        class FakeAdapter:
-            connected = False
+        def forbidden_adapter(**_kwargs):
+            raise AssertionError("compact_repair must not open the original through an adapter")
 
-            def connect(self, path):
-                self.connected = True
-                self.connected_path = path
-
-            def disconnect(self):
-                self.connected = False
-
-            def compact_repair(self, path, mode):
-                self.connected_at_dispatch = self.connected
-                self.compacted = (path, mode)
-                return {"success": True}
-
-        adapter = FakeAdapter()
-        monkeypatch.setattr(BackendSelector, "get_adapter", lambda **_kwargs: adapter)
+        calls: list[tuple[str, str, str]] = []
+        monkeypatch.setattr(BackendSelector, "get_adapter", forbidden_adapter)
+        monkeypatch.setattr(
+            compact,
+            "compact_repair_database",
+            lambda path, mode, *, password="": calls.append((path, mode, password))
+            or {"original_size": 100, "compacted_size": 50},
+        )
         monkeypatch.setattr(maintenance, "allowed_dirs_from_env", lambda: [tmp_path])
         path = tmp_path / "db.accdb"
         path.write_bytes(b"fake database")
@@ -98,10 +94,12 @@ class TestMaintenanceConnectedCompactRepair:
         )
 
         assert result.is_error is False
-        assert adapter.connected_at_dispatch is True
-        assert adapter.connected is False  # per-call session closes after dispatch
-        assert adapter.connected_path == str(path)
-        assert adapter.compacted == (str(path), "compact")
+        assert calls == [(str(path), "compact", "")]
+        payload = json.loads(result.content[0].text)
+        assert payload["data"]["stats"] == {
+            "original_size": len(b"fake database"),
+            "compacted_size": 50,
+        }
 
 
 class TestMaintenanceToolFunctions:

@@ -185,6 +185,7 @@ class FakeQueryDefs:
         self.appended: list[FakeQueryDef] = []
         self.deleted: list[str] = []
         self.fail_lookup = False
+        self.fail_listing = False
 
     @property
     def Count(self) -> int:
@@ -210,6 +211,8 @@ class FakeQueryDefs:
         self._qdefs.pop(name)
 
     def __iter__(self):
+        if self.fail_listing:
+            raise FakeComError("QueryDefs listing failed")
         return iter(self._qdefs.values())
 
 
@@ -997,6 +1000,39 @@ class TestQueryCrud:
 
         assert result["success"] is False
         assert "not found" in result["error"].lower() or "not created" in result["error"].lower()
+
+    def test_create_query_listing_failure_before_create_is_error_and_creates_nothing(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        dispatcher.db.query_defs.fail_listing = True
+
+        result = adapter.create_query("q1", "SELECT 1")
+
+        assert result["success"] is False
+        assert "listing failed" in result["error"].lower()
+        assert "q1" not in dispatcher.db.query_defs._qdefs
+        assert dispatcher.db.query_defs.appended == []
+
+    def test_create_query_listing_failure_after_create_reports_may_have_been_created(
+        self, adapter: DaoAdapter, dispatcher: FakeDispatcher
+    ):
+        original_create = dispatcher.db.CreateQueryDef
+
+        def create_then_fail(name: str, sql: str) -> FakeQueryDef:
+            qdef = original_create(name, sql)
+            dispatcher.db.query_defs.fail_listing = True
+            return qdef
+
+        dispatcher.db.CreateQueryDef = create_then_fail  # type: ignore[method-assign]
+
+        result = adapter.create_query("q1", "SELECT 1")
+
+        assert result["success"] is False
+        error = result["error"].lower()
+        assert "q1" in error
+        assert "may have been created" in error
+        assert "could not be checked" in error
+        assert "q1" in dispatcher.db.query_defs._qdefs
 
     def test_create_query_accepts_access_sql_formatting(
         self, adapter: DaoAdapter, dispatcher: FakeDispatcher
