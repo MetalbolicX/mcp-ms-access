@@ -43,6 +43,13 @@ export, and report success.
 - `get_system_tables`, `extract_schema` and `get_migration_status` return their data
   instead of failing.
 
+**Saved passwords**
+
+- `credentials set` and `credentials remove` use the file you choose with
+  `ACCESS_MCP_CREDENTIALS_FILE`. They ignored it, so the server did not find a password
+  saved that way. If you use this setting, save the password again and remove the old one
+  from the default file.
+
 ### Changed
 
 - Exported files keep spaces and accents in object names, and write characters that

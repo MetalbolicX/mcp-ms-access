@@ -699,3 +699,31 @@ class TestContainsCredential:
         self._assert_contains("PWD=secret;other=data", True)
         self._assert_contains("other=data;PWD=secret", True)
         self._assert_contains("Server=srv;PWD=secret;Port=1433", True)
+
+
+class TestCredentialsFileOverride:
+    """Saving and removing a password use the file ACCESS_MCP_CREDENTIALS_FILE names."""
+
+    def test_write_and_remove_entry_use_the_chosen_file_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        home = tmp_path / "home"
+        chosen = tmp_path / "chosen" / "store.json"
+        default = home / ".ms-access-mcp" / "credentials.json"
+        db_path = str(tmp_path / "db.accdb")
+        other_path = str(tmp_path / "other.accdb")
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("ACCESS_MCP_CREDENTIALS_FILE", raising=False)
+        credentials.write_entry(db_path, "default-secret")
+        default_bytes = default.read_bytes()
+
+        monkeypatch.setenv("ACCESS_MCP_CREDENTIALS_FILE", str(chosen))
+        credentials.write_entry(db_path, "chosen-secret")
+        credentials.write_entry(other_path, "other-secret")
+
+        assert credentials.resolve_password(db_path) == "chosen-secret"
+        assert credentials.remove_entry(db_path) is True
+        assert credentials.resolve_password(db_path) == ""
+        assert credentials.resolve_password(other_path) == "other-secret"
+        assert default.read_bytes() == default_bytes

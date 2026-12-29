@@ -127,13 +127,17 @@ _cache: dict[tuple[Path, float], _CredentialsDict | None] = {}
 
 
 def _global_credentials_path() -> Path:
-    r"""Return the platform-appropriate global credentials file path.
+    r"""Return the global credentials file path every read and write uses.
 
     Returns:
-        ``%USERPROFILE%\.ms-access-mcp\credentials.json`` on Windows,
+        The file named by ``ACCESS_MCP_CREDENTIALS_FILE`` when it is set, else
+        ``%USERPROFILE%\.ms-access-mcp\credentials.json`` on Windows or
         ``~/.ms-access-mcp/credentials.json`` on POSIX.
 
     """
+    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
+    if env_override:
+        return Path(env_override)
     if os.name == "nt":
         base = Path(os.environ["USERPROFILE"])
     else:
@@ -269,8 +273,7 @@ def resolve_password(db_path: str) -> str:
         return local_data["credentials"].get(normalized, "")
 
     # 2. Check global file
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    global_path = Path(env_override) if env_override else _global_credentials_path()
+    global_path = _global_credentials_path()
     global_data = _read_credentials_file(global_path)
     if global_data is not None:
         return global_data["credentials"].get(normalized, "")
@@ -363,8 +366,7 @@ def list_entries() -> list[tuple[Path, str]]:
     """
     results: list[tuple[Path, str]] = []
 
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    global_path = Path(env_override) if env_override else _global_credentials_path()
+    global_path = _global_credentials_path()
     global_data = _read_credentials_file(global_path)
     if global_data is not None:
         for db_path in global_data["credentials"]:
@@ -425,8 +427,7 @@ def resolve_profile(name: str) -> str | None:
     Profiles are stored in the global credentials file only (no local file).
 
     """
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    global_path = Path(env_override) if env_override else _global_credentials_path()
+    global_path = _global_credentials_path()
     data = _read_credentials_file(global_path)
     if data is None:
         return None
@@ -445,8 +446,7 @@ def write_profile(name: str, connection_string: str) -> None:
                  written atomically.
 
     """
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    target = Path(env_override) if env_override else _global_credentials_path()
+    target = _global_credentials_path()
     target.parent.mkdir(parents=True, exist_ok=True)
 
     # Read existing data or start fresh v2
@@ -476,8 +476,7 @@ def remove_profile(name: str) -> bool:
         profile exists.
 
     """
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    target = Path(env_override) if env_override else _global_credentials_path()
+    target = _global_credentials_path()
     existing = _read_credentials_file(target)
     if existing is None:
         return False
@@ -502,8 +501,7 @@ def list_profiles() -> list[str]:
         silently skipped.
 
     """
-    env_override = os.environ.get("ACCESS_MCP_CREDENTIALS_FILE", "")
-    global_path = Path(env_override) if env_override else _global_credentials_path()
+    global_path = _global_credentials_path()
     data = _read_credentials_file(global_path)
     if data is None:
         return []
