@@ -55,12 +55,13 @@ export, and report success.
 - An export made with 0.4.2 or earlier imports under a different name if the object's
   name contains `%` followed by two hexadecimal digits, such as `x%2Fy`. Export it again
   with this version first.
-- `extract_schema` can return no relationships when the database engine does not allow
-  reading them, so a migration based on it creates no foreign keys.
+- `extract_schema` never returns relationships, so a migration creates no foreign keys.
+  `get_relationships` lists them; add them to the new database yourself.
 - `create_table` creates the automatic key of an AutoNumber column only when the column
   sets `is_autoincrement`. With only `"type": "AutoNumber"`, name the key in `primary_key`.
-- Some form section, report section, report control and VBA procedure tools still fail,
-  as do `rename_report`, `delete_report` and `delete_module`.
+- 14 tools still fail: `delete_module`, `vba_list_procedures`,
+  `get_control_event_procedures`, and those for form sections, report sections and report
+  controls.
 
 ## [0.4.2] - 2026-12-25
 
