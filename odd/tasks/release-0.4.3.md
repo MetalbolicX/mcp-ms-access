@@ -19,12 +19,15 @@ The MCP SDK 2.4 upgrade and the DSN-less skill are not part of it.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S2 | parent inline | release commit |
-| T2 | S3, S4, S5 | worker (gates), parent checks | report commit |
+| T1 | S1, S2 | parent inline | `dbd7fbd` |
+| T2 | S3, S4, S5 | worker (gates), parent checks | `baa86e5` |
 | T3 | S6 | parent, after user approval | |
 
 ## Log
 
 - L1 User: "Dangerous ones first, then the skill (recommended)", released as 0.4.3; "Yes, merge and push
   (recommended)" for `fix/tools-through-server`.
+- L2 User: "Approve: merge, push and tag when green (recommended)"; "Fix it in 0.4.3 first (recommended)" for the
+  credentials file setting (`e0e49b0`); "Yes, update it (recommended)" for the installed tool.
+- L3 Gates ran again on `e0e49b0`: all green.
 - Risk: item 5 (release).
