@@ -77,6 +77,18 @@ that follow the release tags.
   returned as ISO 8601 text, and the schema returned by `extract_schema` can be passed
   as-is to `upload_schema` and `transfer_data`.
 
+### Known issues
+
+- An export made with 0.4.2 or earlier imports under a different name if the object's
+  name contains `%` followed by two hexadecimal digits, such as `x%2Fy`. Export it again
+  with this version first.
+- `extract_schema` can return no relationships when the database engine does not allow
+  reading them, so a migration based on it creates no foreign keys.
+- `create_table` creates the automatic key of an AutoNumber column only when the column
+  sets `is_autoincrement`. With only `"type": "AutoNumber"`, name the key in `primary_key`.
+- Some form section, report section, report control and VBA procedure tools still fail,
+  as do `rename_report`, `delete_report` and `delete_module`.
+
 ## [0.4.2] - 2026-12-25
 
 A security and bug-fix release. **Updating is recommended for everyone:** earlier versions

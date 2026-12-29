@@ -31,10 +31,10 @@ setters that report success for a failed change, `get_database_properties`.
 
 | ID | Specs | Outcome | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S4 | the test, and the list of what fails | test commit |
-| T2 | S5, S9 | versioning exports and imports | |
-| T3 | S2, S6, S7, S9 | tables, queries, serialization | |
-| T4 | S3, S8, S9 | compact and repair | |
+| T1 | S1, S4 | the test, and the list of what fails | `88b3117` |
+| T2 | S5, S9 | versioning exports and imports | `78a1029` |
+| T3 | S2, S6, S7, S9 | tables, queries, serialization | `4b16d1e` |
+| T4 | S3, S8, S9 | compact and repair | `53612ec`, `67157a6` |
 
 ## Log
 
@@ -43,4 +43,9 @@ setters that report success for a failed change, `get_database_properties`.
 - L2 T1 result: 131 tools called; 28 fail and 5 report success without the effect. The parent reproduced a versioning
   export that replaced a good file with an empty one and reported success.
 - L3 User: "Dangerous ones first, then the skill (recommended)": S2, S3 and S5-S8, released as 0.4.3.
+- L4 Reviews approved, one per commit: review-86859b163cc00943 (`78a1029`), review-5b238177926479c4 (`4b16d1e`),
+  review-29bba2f42e05868c (`53612ec`), review-bc80783dbf9a3f43 (`67157a6`).
+- L5 Independent check at `67157a6`: S2, S3 and S5-S9 pass. Unit 3260 passed, 3 skipped; server test 118 passed,
+  14 xfail; linked tables 12 passed. Not proven by it: a real failed object inside `versioning_export_all`, and
+  compacting a password-protected database (covered by the live suite).
 - Risk: item 1 (S3 replaces the user's database file; S5 overwrites exported files and imports objects).
