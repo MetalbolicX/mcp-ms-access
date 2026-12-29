@@ -108,3 +108,34 @@ def test_compacted_format_change_is_refused_and_original_untouched(
     assert list(tmp_path.glob(f"{db.stem}.compact-*")) == []
     assert list(tmp_path.glob("*.laccdb")) == []
     assert list(tmp_path.glob("*.ldb")) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+def test_original_stays_locked_while_its_content_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "db.accdb"
+    db.write_bytes(b"ORIGINAL DATABASE BYTES")
+    expected = compact._file_sha256(db)
+    real_sha256 = compact.hashlib.sha256
+    attempts: list[str] = []
+
+    def sha256_while_someone_opens_the_file() -> Any:
+        try:
+            with db.open("r+b"):
+                attempts.append("opened")
+        except PermissionError:
+            attempts.append("refused")
+        return real_sha256()
+
+    monkeypatch.setattr(compact.hashlib, "sha256", sha256_while_someone_opens_the_file)
+    compact._check_original_ready(db, expected)
+    assert attempts == ["refused"]
+
+    with db.open("r+b") as after_check:
+        after_check.write(b"changed")
+    with pytest.raises(RuntimeError, match="changed after it was copied"):
+        compact._check_original_ready(db, expected)
+
+    with db.open("rb"), pytest.raises(RuntimeError, match="open by another process"):
+        compact._check_original_ready(db, expected)

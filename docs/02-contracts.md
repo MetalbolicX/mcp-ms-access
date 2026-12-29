@@ -207,8 +207,8 @@ into `./.pi/settings.json` (`harness_config.enable_pi_builtins`), because a
 - Immediately before the replace the original is checked again: it must not be open
   elsewhere and its SHA-256 hash must still match the copied content. If it is open or
   changed, the tool refuses with a clear message and leaves it alone. A very small
-  window remains between this final check and the atomic replace; no server lock is held
-  across it. Any failure (including a failed replace) leaves the original untouched and
+  window remains between this final check and the atomic replace: the file is locked
+  while its content is checked, and released just before the replace. Any failure (including a failed replace) leaves the original untouched and
   removes both temporary files and any `.laccdb`/`.ldb` lock files belonging to them.
 - A database held open by another process or by the server's own cached connection is
   refused with a clear message before anything changes, and a new session works on the

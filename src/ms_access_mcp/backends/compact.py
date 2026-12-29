@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import os
 import shutil
 import stat
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..errors import strip_password
 
@@ -39,11 +40,15 @@ def _sanitize_error(exc: BaseException, password: str) -> str:
     return message
 
 
-def file_is_exclusively_available(path: Path) -> bool:
-    """Return True when no other handle has the file open (Windows sharing check)."""
+def _open_exclusive(path: Path) -> BinaryIO | None:
+    """Open *path* for reading with no sharing, or return None when it is in use.
+
+    While the returned file is open, no other process can open the database.
+    """
     if sys.platform != "win32":
-        return True
+        return path.open("rb")
     import ctypes
+    import msvcrt
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -76,8 +81,21 @@ def file_is_exclusively_available(path: Path) -> bool:
         None,
     )
     if handle is None or handle == invalid_handle:
+        return None
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        close_handle(handle)
+        raise
+    return os.fdopen(descriptor, "rb")
+
+
+def file_is_exclusively_available(path: Path) -> bool:
+    """Return True when no other handle has the file open (Windows sharing check)."""
+    handle = _open_exclusive(path)
+    if handle is None:
         return False
-    close_handle(handle)
+    handle.close()
     return True
 
 
@@ -103,13 +121,18 @@ def _cleanup_temp_database(path: Path) -> None:
             pass
 
 
+def _sha256_of(handle: BinaryIO) -> str:
+    """Return the SHA-256 hex digest of an open file."""
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _file_sha256(path: Path) -> str:
     """Return the SHA-256 hex digest of *path*."""
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return _sha256_of(handle)
 
 
 def _header_version(path: Path) -> bytes:
@@ -247,14 +270,21 @@ def _compact_database_files(
 
 
 def _check_original_ready(source: Path, expected_hash: str) -> None:
-    """Refuse if the original is open elsewhere or changed after it was copied."""
-    if not file_is_exclusively_available(source):
+    """Refuse if the original is open elsewhere or changed after it was copied.
+
+    Hashing a large database takes seconds, so the file stays locked meanwhile;
+    only the moment between releasing it and the replace is unprotected.
+    """
+    handle = _open_exclusive(source)
+    if handle is None:
         msg = (
             f"Database is open by another process or session: {source.name}. "
             "Close it before replacing it."
         )
         raise RuntimeError(msg)
-    if _file_sha256(source) != expected_hash:
+    with handle:
+        current_hash = _sha256_of(handle)
+    if current_hash != expected_hash:
         msg = (
             "The database changed after it was copied; the original was left unchanged. "
             "Run compact/repair again."
